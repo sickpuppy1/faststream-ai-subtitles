@@ -4,6 +4,7 @@ import {describe, it} from 'node:test';
 import {
   LANGUAGE_NAME_TO_CODE,
   ProviderError,
+  ProviderPresets,
   TranscriptionProvider,
   modelSupportsTimestamps,
   normalizeLanguage,
@@ -333,6 +334,8 @@ describe('fromSettings', () => {
     assert.equal(TranscriptionProvider.fromSettings({provider: 'groq'}, 'k').supportsTimestamps, true);
     assert.equal(TranscriptionProvider.fromSettings({}).supportsTimestamps, false);
     assert.equal(TranscriptionProvider.fromSettings({provider: 'unknown'}).supportsTimestamps, false);
+    assert.equal(TranscriptionProvider.fromSettings({provider: 'experientiallabs'}, 'k').supportsTimestamps, false);
+    assert.equal(ProviderPresets.experientiallabs.baseUrl, 'https://api.experientiallabs.ai/v1');
 
     const mock = await startMock((n, req, res) => reply(res, 200, {text: 'hi'}));
     try {

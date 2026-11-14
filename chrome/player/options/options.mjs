@@ -22,6 +22,7 @@ import {ColorThemes} from './defaults/ColorThemes.mjs';
 const AI_SUBS_PROVIDER_MODELS = {
   openai: {model: 'gpt-transcribe', translateModel: 'gpt-4.1-mini'},
   groq: {model: 'whisper-large-v3-turbo', translateModel: 'llama-3.3-70b-versatile'},
+  experientiallabs: {model: 'gpt-4o-mini-transcribe', translateModel: 'gemini-2.5-flash-lite'},
   custom: {model: 'whisper-1', translateModel: ''},
 };
 // Spoken language codes (ISO 639-1). '' = auto-detect. Labels come from options_aisubs_lang_<code>.

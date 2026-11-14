@@ -3,8 +3,10 @@
 // e2e/fixtures/out/groundtruth.json.
 //
 // Usage: node run.mjs [--variant hls-ts-disguised] [--seconds 200] [--seek 120@60]
-//        [--translate English] [--model gpt-transcribe] [--headed]
-// The OpenAI key is read from ~/.config/subtitle-extension/openai_key (never from the repo).
+//        [--translate English] [--model gpt-transcribe] [--provider experientiallabs]
+//        [--precise off] [--tag name] [--headed]
+// The key is read from ~/.config/subtitle-extension/<provider>_key (never from the repo).
+// openai and experientiallabs keys live there; other providers need their own file.
 import {chromium} from 'playwright';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,7 +34,8 @@ const manifests = {
   'mp4': 'fixtures/out/mp4/video.mp4',
 };
 const streamUrl = `http://localhost:${port}/${manifests[variant]}`;
-const apiKey = fs.readFileSync(path.join(os.homedir(), '.config/subtitle-extension/openai_key'), 'utf8').trim();
+const provider = args.provider || 'openai';
+const apiKey = fs.readFileSync(path.join(os.homedir(), `.config/subtitle-extension/${provider}_key`), 'utf8').trim();
 
 function normalize(t) {
   // Katakana -> hiragana: writing ほっと as ホッと is a spelling choice, not a recognition error.
@@ -100,14 +103,15 @@ async function main() {
     // Configure options + key through extension storage, exactly as the options page would.
     const setup = await context.newPage();
     await setup.goto(`chrome-extension://${extensionId}/player/options/index.html`);
-    await setup.evaluate(async ({apiKey, model, translateTo, autoEnable}) => {
+    await setup.evaluate(async ({apiKey, provider, model, translateTo, preciseTiming, autoEnable}) => {
       const stored = await chrome.storage.local.get('options');
       const options = stored.options ? JSON.parse(stored.options) : {};
       options.aiSubtitles = {
         ...(options.aiSubtitles || {}),
         autoGenerate: true,
-        provider: 'openai',
+        provider,
         model,
+        preciseTiming,
         translateTo,
         lookaheadSeconds: 120,
         concurrency: 3,
@@ -115,7 +119,7 @@ async function main() {
       if (autoEnable) options.autoEnableURLs = [autoEnable];
       await chrome.storage.local.set({options: JSON.stringify(options), aiSubtitlesApiKey: apiKey});
       await chrome.runtime.sendMessage({type: 'LOAD_OPTIONS', time: Date.now()});
-    }, {apiKey, model: args.model || '', translateTo: args.translate || '', autoEnable: args.page ? `http://localhost:${port}/site/` : ''});
+    }, {apiKey, provider, model: args.model || '', translateTo: args.translate || '', preciseTiming: args.precise !== 'off', autoEnable: args.page ? `http://localhost:${port}/site/` : ''});
     await setup.close();
 
     const page = await context.newPage();
@@ -246,7 +250,7 @@ function report(cues, shownSamples, consoleLines, {seekTo, seekAt, startGateMs})
   console.log('\nsummary', JSON.stringify(summary, null, 2));
   if (musicCues.length) console.log('music cues:', musicCues.map((c) => c.x));
   if (consoleLines.length) console.log('\nconsole:\n' + consoleLines.slice(0, 40).join('\n'));
-  fs.writeFileSync(path.join(here, `result-${variant}.json`), JSON.stringify({summary, rows, cues}, null, 2));
+  fs.writeFileSync(path.join(here, `result-${variant}${args.tag ? '-' + args.tag : ''}.json`), JSON.stringify({summary, rows, cues}, null, 2));
 }
 
 main().catch((e) => {

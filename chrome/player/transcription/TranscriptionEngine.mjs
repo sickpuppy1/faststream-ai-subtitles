@@ -5,7 +5,7 @@ import {AlertPolyfill} from '../utils/AlertPolyfill.mjs';
 import {Utils} from '../utils/Utils.mjs';
 import {TARGET_SAMPLE_RATE} from './AudioDecoder.mjs';
 import {detectSpeech, findCutPoint} from './AudioChunker.mjs';
-import {buildCuesFromAlignedText, buildCuesFromSegments, buildCuesFromText, finalizeCues, isCJK, mergeSeam, snapCuesToSpeech, wrapText} from './CueBuilder.mjs';
+import {buildCuesFromAlignedText, buildCuesFromSegments, buildCuesFromText, finalizeCues, isCJK, isPromptEcho, mergeSeam, snapCuesToSpeech, wrapText} from './CueBuilder.mjs';
 import {FragmentAudioSource} from './FragmentAudioSource.mjs';
 import {LiveAudioTap} from './LiveAudioTap.mjs';
 import {TranscriptCache} from './TranscriptCache.mjs';
@@ -31,6 +31,8 @@ const LIVE_MIN_DISPLAY_SEC = 2.5;
 const START_GATE_MAX_MS = 2500;
 // Text-only models get timing from a second, timestamped model (see buildCuesFromAlignedText).
 const TIMING_MODEL = 'whisper-1';
+// Providers that serve TIMING_MODEL next to a text-only model (checked live 2026-11-15 for experientiallabs)
+const PRECISE_TIMING_PROVIDERS = new Set(['openai', 'experientiallabs']);
 // For the chunk at the playhead, don't hold the line back more than this waiting for timing.
 const URGENT_TIMING_WAIT_MS = 150;
 
@@ -156,7 +158,7 @@ export class TranscriptionEngine extends EventEmitter {
     }
     this.provider = TranscriptionProvider.fromSettings(this.settings, apiKey);
     this.timingProvider = null;
-    if (!this.provider.supportsTimestamps && this.settings.preciseTiming !== false && (this.settings.provider || 'openai') === 'openai') {
+    if (!this.provider.supportsTimestamps && this.settings.preciseTiming !== false && PRECISE_TIMING_PROVIDERS.has(this.settings.provider || 'openai')) {
       this.timingProvider = TranscriptionProvider.fromSettings({...this.settings, model: TIMING_MODEL}, apiKey);
     }
     this.enabled = true;
@@ -482,12 +484,17 @@ export class TranscriptionEngine extends EventEmitter {
           return null;
         }) :
         Promise.resolve(null);
-      const result = await this.provider.transcribe(wav, {
+      const prompt = this.promptFor(span.start);
+      let result = await this.provider.transcribe(wav, {
         language,
-        prompt: this.promptFor(span.start),
+        prompt,
         signal: controller.signal,
       });
       if (span.cancelled || !this.enabled) return;
+      if (isPromptEcho(result.text, prompt)) {
+        console.warn('[AI subtitles] dropped a transcript that repeats the previous chunk', result.text);
+        result = {...result, text: '', segments: null};
+      }
 
       const rate = span.rate || 1;
       const speechRegions = regions.map((r) => ({start: span.audioStart + r.start * rate, end: span.audioStart + r.end * rate}));
@@ -501,6 +508,7 @@ export class TranscriptionEngine extends EventEmitter {
 
       let cues = null;
       let lateTiming = null;
+      let timingLanguage = '';
       if (result.segments && result.segments.length) {
         cues = shape(buildCuesFromSegments(scaleSegments(result.segments, rate), span.audioStart));
       } else if (this.timingProvider && result.text) {
@@ -512,7 +520,10 @@ export class TranscriptionEngine extends EventEmitter {
           await timingPromise;
         if (span.cancelled || !this.enabled) return;
         if (timing === 'late') lateTiming = timingPromise;
-        else cues = alignTo(timing);
+        else {
+          cues = alignTo(timing);
+          timingLanguage = timing?.language || '';
+        }
       }
       if (!cues) {
         cues = shape(buildCuesFromText(result.text || '', scaleRegions(regions, rate), span.audioStart, pcmDuration * rate));
@@ -520,7 +531,8 @@ export class TranscriptionEngine extends EventEmitter {
       span.text = result.text || '';
 
       if (this.settings.translateTo && cues.length) {
-        cues = await this.translateCues(cues, result.language, controller.signal);
+        // Some models (gpt-4o-mini-transcribe) return no language; fall back to whisper's, then the setting.
+        cues = await this.translateCues(cues, result.language || timingLanguage || language, controller.signal);
         if (span.cancelled || !this.enabled) return;
         lateTiming = null; // translated lines no longer map 1:1 onto the transcript
       }

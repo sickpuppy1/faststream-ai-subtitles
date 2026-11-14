@@ -51,7 +51,7 @@ export const DefaultOptions = {
     autoGenerate: false, // start automatically when a video has no subtitles
     waitForFirstLine: true, // on play, wait (max 2.5 s) until the line at the playhead is ready
     preciseTiming: true, // OpenAI text-only models: also ask whisper-1 for word timestamps
-    provider: 'openai', // 'openai' | 'groq' | 'custom'
+    provider: 'openai', // 'openai' | 'groq' | 'experientiallabs' | 'custom'
     baseUrl: '', // custom OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1
     model: '', // '' = provider default
     language: '', // spoken language ISO 639-1, '' = auto-detect

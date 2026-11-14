@@ -10,6 +10,7 @@ import {RuleManager} from './NetRequestRuleManager.mjs';
 import {SponsorBlockIntegration} from './SponsorBlockIntegration.mjs';
 import {StreamSaverBackend} from './StreamSaverBackend.mjs';
 import {TabTracker} from './TabTracker.mjs';
+import {DevAutoReload} from './DevAutoReload.mjs';
 
 let Options = {};
 const OptionsCache = {};
@@ -32,6 +33,7 @@ try {
 }
 
 BackgroundUtils.openWelcomePageOnInstall();
+DevAutoReload.start().catch((e) => console.error('[DevAutoReload]', e));
 
 BackgroundUtils.queryTabs().then((ctabs) => {
   ctabs.forEach((tabobj) => {

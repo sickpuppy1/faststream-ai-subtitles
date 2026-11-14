@@ -134,6 +134,26 @@ export function isHallucination(text) {
   return hasRepetitionLoop(raw, n);
 }
 
+// Prompt-echo rule: a chunk's text counts as an echo of the prompt when, after normalizeText,
+// it is a substring of the prompt, is at least PROMPT_ECHO_MIN_CHARS long and covers at least
+// PROMPT_ECHO_MIN_SHARE of the prompt. Short genuine repeats ("thank you") stay.
+const PROMPT_ECHO_MIN_CHARS = 12;
+const PROMPT_ECHO_MIN_SHARE = 0.5;
+
+/**
+ * True when a transcript just repeats the prompt (the previous chunk's text). Seen with
+ * gpt-4o-mini-transcribe on music-only audio: it returned the whole prompt as new speech.
+ * @param {string} text Transcript of the current chunk.
+ * @param {string} prompt Prompt sent with the request.
+ * @return {boolean}
+ */
+export function isPromptEcho(text, prompt) {
+  const n = normalizeText(text);
+  const p = normalizeText(prompt);
+  if (!n || !p) return false;
+  return n.length >= PROMPT_ECHO_MIN_CHARS && n.length >= PROMPT_ECHO_MIN_SHARE * p.length && p.includes(n);
+}
+
 /** Text of a segment: its text field, or its words joined when text is missing. */
 function segmentText(seg) {
   if (typeof seg.text === 'string' && seg.text.trim() !== '') return seg.text;

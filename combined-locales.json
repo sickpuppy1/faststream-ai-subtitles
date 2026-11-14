@@ -6975,7 +6975,7 @@
         "en": "Auto-generate subtitles when a video has none"
     },
     "options_aisubs_precisetiming": {
-        "en": "Precise timing: also send audio to whisper-1 for word timestamps (OpenAI only, about double the cost)"
+        "en": "Precise timing: also send audio to whisper-1 for word timestamps (OpenAI and Experiential Labs, about double the cost)"
     },
     "options_aisubs_waitfirstline": {
         "en": "When playback starts, wait up to 2.5 s for the first AI subtitle so it is on screen from the first word"
@@ -6988,6 +6988,9 @@
     },
     "options_aisubs_provider_groq": {
         "en": "Groq"
+    },
+    "options_aisubs_provider_experientiallabs": {
+        "en": "Experiential Labs"
     },
     "options_aisubs_provider_custom": {
         "en": "Custom (OpenAI-compatible)"

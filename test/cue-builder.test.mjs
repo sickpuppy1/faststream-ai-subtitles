@@ -8,6 +8,7 @@ import {
   finalizeCues,
   isCJK,
   isHallucination,
+  isPromptEcho,
   mergeSeam,
   normalizeText,
   splitTextForCues,
@@ -325,5 +326,20 @@ describe('Japanese line breaks', async () => {
     const out = wrapText('そうですね、午後から少し雨が降るみたいなので、');
     assert.ok(!out.includes('少\nし'), out);
     assert.ok(out.split('\n').every((l) => Array.from(l).length <= 16), out);
+  });
+});
+
+describe('isPromptEcho', () => {
+  const prompt = 'ありがとうございます。とても助かります。本当にいつもすみません。コーヒーでも飲みに行きませんか?';
+  test('drops a transcript that repeats the prompt', () => {
+    assert.equal(isPromptEcho(prompt, prompt), true);
+    assert.equal(isPromptEcho('本当にいつもすみません。コーヒーでも飲みに行きませんか?', prompt), true);
+  });
+  test('keeps short genuine repeats and new text', () => {
+    assert.equal(isPromptEcho('ありがとうございます。', prompt), false);
+    assert.equal(isPromptEcho('Thank you very much.', 'I said thank you very much, and then we left the station together.'), false);
+    assert.equal(isPromptEcho('窓際の席がとても落ち着くんです。', prompt), false);
+    assert.equal(isPromptEcho('anything', ''), false);
+    assert.equal(isPromptEcho('', prompt), false);
   });
 });

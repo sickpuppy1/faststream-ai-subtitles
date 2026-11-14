@@ -3,3 +3,5 @@ web-ext-artifacts
 node_modules
 built
 output/
+# Written by .githooks for DevAutoReload
+chrome/dev-build.txt

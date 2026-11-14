@@ -5,8 +5,8 @@ Real-time AI subtitles for any video on the web, built into the
 open-source video player that replaces a website's player with its own).
 
 Press **Generate subtitles (AI)** in the subtitle menu and the extension writes
-subtitles with a speech-to-text API (OpenAI, Groq, or your own
-OpenAI-compatible server). Optionally it translates them as well. FastStream
+subtitles with a speech-to-text API (OpenAI, Groq, Experiential Labs, or your
+own OpenAI-compatible server). Optionally it translates them as well. FastStream
 already downloads the video ahead of playback, so the audio is transcribed
 **before** it is played. In the end-to-end tests, every line was on screen
 before it was spoken.
@@ -27,8 +27,11 @@ answer. The box at the **bottom** is the AI subtitle.*
   capture mode for everything else (WebM, local files, plain `<video src>`).
 - **Translation** of the generated lines into any language. Lines that are
   already in the target language are left alone.
-- **Three providers:** OpenAI (default model `gpt-transcribe`), Groq
+- **Four providers:** OpenAI (default model `gpt-transcribe`), Groq
   (`whisper-large-v3-turbo`, configured from Groq's docs but not tested yet),
+  Experiential Labs (a gateway to many vendors' models; defaults
+  `gpt-4o-mini-transcribe` + `gemini-2.5-flash-lite`, picked for speed and
+  cost, see [the benchmark](chrome/player/transcription/README.md#experiential-labs-model-choice)),
   or any OpenAI-compatible URL, e.g. a local server at `http://127.0.0.1:8080/v1`.
 - **Precise timing:** OpenAI's most accurate model returns text only, with no
   timestamps. A second `whisper-1` request returns word timestamps, and the two
@@ -147,10 +150,30 @@ real recordings. Expect higher error rates on noisy or overlapping real speech.
 1. Clone this repo and load the `chrome/` folder in Chrome:
    `chrome://extensions` → enable **Developer mode** → **Load unpacked** →
    select `chrome/`.
-2. Open FastStream's settings → **AI Subtitles**. Paste an OpenAI or Groq API
-   key, or choose **Custom** and enter your server's URL.
+2. Open FastStream's settings → **AI Subtitles**. Pick a provider and paste its
+   API key (OpenAI, Groq, or an Experiential Labs `xpl_` key), or choose
+   **Custom** and enter your server's URL.
 3. Play a video in FastStream → subtitle menu → **Generate subtitles (AI)**.
    Or turn on **Auto-generate subtitles when a video has none**.
+
+### Auto-update while developing
+
+Unpacked extensions normally need a click on **reload** in `chrome://extensions`
+to pick up new code. This repo reloads itself instead:
+
+1. Once per clone: `git config core.hooksPath .githooks`. After every commit,
+   pull, checkout or rebase, the hooks write `chrome/dev-build.txt` (commit hash +
+   time; git-ignored).
+2. `chrome/background/DevAutoReload.mjs` (developer-mode installs only) remembers
+   the stamp it was loaded with and checks the file every 10 s while the
+   background worker is awake, and on every wake-up. When the stamp changes it
+   calls `chrome.runtime.reload()`, but waits while a player is open, because a
+   reload closes every extension page.
+3. A browser still running older code can't reload itself. Open
+   `chrome-extension://<extension id>/dev-reload.html` once to load the new code.
+
+Packaged builds leave out `dev-build.txt` and `dev-reload.*`, so store installs
+never reload this way.
 
 ### Tests
 

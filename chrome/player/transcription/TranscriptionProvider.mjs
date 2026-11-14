@@ -16,6 +16,13 @@ export const ProviderPresets = {
     model: 'whisper-large-v3-turbo',
     translateModel: 'llama-3.3-70b-versatile',
   },
+  // Picked 2026-11-15 by benchmark on 8 s chunks: the fastest and cheapest models
+  // that kept text accurate and subtitle lines aligned. See transcription/README.md.
+  experientiallabs: {
+    baseUrl: 'https://api.experientiallabs.ai/v1',
+    model: 'gpt-4o-mini-transcribe',
+    translateModel: 'gemini-2.5-flash-lite',
+  },
   custom: {
     baseUrl: '',
     model: 'whisper-1',
