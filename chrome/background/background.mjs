@@ -10,6 +10,8 @@ import {RuleManager} from './NetRequestRuleManager.mjs';
 import {SponsorBlockIntegration} from './SponsorBlockIntegration.mjs';
 import {StreamSaverBackend} from './StreamSaverBackend.mjs';
 import {TabTracker} from './TabTracker.mjs';
+import {DevAutoReload} from './DevAutoReload.mjs';
+import {forgetSite, rememberSite} from './SiteMemory.mjs';
 
 let Options = {};
 const OptionsCache = {};
@@ -32,6 +34,7 @@ try {
 }
 
 BackgroundUtils.openWelcomePageOnInstall();
+DevAutoReload.start().catch((e) => console.error('[DevAutoReload]', e));
 
 BackgroundUtils.queryTabs().then((ctabs) => {
   ctabs.forEach((tabobj) => {
@@ -66,6 +69,7 @@ async function onClicked(tabobj) {
       tab.isOn = !tab.isOn;
 
       BackgroundUtils.updateTabIcon(tab);
+      updateRememberedSite(tab);
 
       if (tab.isOn) {
         openPlayersWithSources(tab);
@@ -97,6 +101,54 @@ async function onClicked(tabobj) {
 }
 
 chrome.action.onClicked.addListener(onClicked);
+
+/**
+ * Saves (on) or forgets (off) the tab's site in the auto-enable list, so a manual
+ * click carries over to the next visit. See SiteMemory.mjs.
+ * @param {Object} tab - Tracked tab whose isOn was just toggled.
+ */
+async function updateRememberedSite(tab) {
+  if (Options.rememberEnabledSites === false || !tab.url) return;
+  try {
+    const {list, changed} = tab.isOn ?
+      rememberSite(Options.autoEnableURLs, tab.url) :
+      forgetSite(Options.autoEnableURLs, tab.url);
+    // Mirror the auto-enable state, so same-site navigations don't re-trigger it.
+    // Turning off on a site matched by a hand-written rule keeps the old behaviour.
+    if (tab.isOn) tab.regexMatched = true;
+    else if (changed) tab.regexMatched = false;
+    if (!changed) return;
+    // Re-read first so a change saved on the options page a moment ago isn't overwritten.
+    const latest = await Utils.getOptionsFromStorage();
+    const merged = tab.isOn ? rememberSite(latest.autoEnableURLs, tab.url) : forgetSite(latest.autoEnableURLs, tab.url);
+    latest.autoEnableURLs = merged.changed ? merged.list : latest.autoEnableURLs;
+    await Utils.setConfig('options', JSON.stringify(latest));
+    await loadOptions(latest);
+    broadcastOptionsUpdate(Date.now());
+    if (Logging) console.log(tab.isOn ? 'Remembered site' : 'Forgot site', tab.url, list);
+  } catch (e) {
+    console.error('Failed to update remembered sites', e);
+  }
+}
+
+/**
+ * Tells every tracked tab (players, options page) to reload options from storage.
+ * @param {number} time - Message timestamp, used by senders to ignore their own echo.
+ */
+function broadcastOptionsUpdate(time) {
+  BackgroundUtils.queryTabs().then((tabs) => {
+    tabs.forEach((tab) => {
+      if (Tabs.getTab(tab.id)) {
+        chrome.tabs.sendMessage(tab.id, {
+          type: MessageTypes.UPDATE_OPTIONS,
+          time,
+        }, (response) => {
+          BackgroundUtils.checkMessageError('options', true);
+        });
+      }
+    });
+  });
+}
 
 
 chrome.tabs.onRemoved.addListener((tabid, removed) => {
@@ -164,18 +216,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   } else if (msg.type === MessageTypes.LOAD_OPTIONS) {
     loadOptions();
     // sent to all tabs
-    BackgroundUtils.queryTabs().then((tabs) => {
-      tabs.forEach((tab) => {
-        if (Tabs.getTab(tab.id)) {
-          chrome.tabs.sendMessage(tab.id, {
-            type: MessageTypes.UPDATE_OPTIONS,
-            time: msg.time,
-          }, (response) => {
-            BackgroundUtils.checkMessageError('options', true);
-          });
-        }
-      });
-    });
+    broadcastOptionsUpdate(msg.time);
     return;
   }
 

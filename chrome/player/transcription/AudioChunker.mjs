@@ -255,6 +255,67 @@ export function hasSpeech(samples, sampleRate, opts = {}) {
   return total >= MIN_TOTAL_SPEECH_SEC;
 }
 
+// Frames louder than this (dBFS) count as "some sound" for the send/skip decision.
+// Energy can't tell a whisper from a music bed, so this gate only rejects near-silence
+// and leaves the speech/no-speech call to the model. -60 skipped 2 of 10 lines spoken
+// at -63 dBFS that the models transcribed perfectly (e2e/faint/bench.mjs, 2026-11-24);
+// the models return no text for pure noise at -62 and -75, so sending more is safe.
+export const AUDIBLE_DB = -70;
+
+/**
+ * True when at least 0.3 s of frames are louder than an absolute level.
+ * Unlike hasSpeech there is no noise-floor margin, so faint speech under
+ * music or ambience still passes.
+ * @param {Float32Array} samples Mono samples.
+ * @param {number} sampleRate Samples per second.
+ * @param {{minDb?: number, minSec?: number, frameMs?: number}} [opts] Overrides.
+ * @return {boolean} Whether the audio is more than near-silence.
+ */
+export function hasAudibleSound(samples, sampleRate, {minDb = AUDIBLE_DB, minSec = MIN_TOTAL_SPEECH_SEC, frameMs = 20} = {}) {
+  const energies = computeFrameEnergies(samples, sampleRate, frameMs);
+  let loud = 0;
+  for (const e of energies) {
+    if (e > minDb) loud++;
+  }
+  return loud * frameSeconds(sampleRate, frameMs) >= minSec - EPS;
+}
+
+// Clean-audio rule (isCleanAudio): in every CLEAN_BLOCK_SEC block that holds sound, the loud frames
+// (95th percentile) stand at least CLEAN_RANGE_DB above the quiet ones (5th percentile). Measured on
+// the e2e/faint corpus, 2026-11-28: with music, noise, other voices or long echo behind the speech the
+// whole-window range was 2-24 dB; without, 32 dB and up. 27 and 30 gave the same verdicts on every
+// window with a background (none clean); 27 is kept because blocks of dense clean speech in the e2e
+// fixtures sit at 29-30. Blocks, because music that stops for a while would otherwise lend its
+// silence to the stretch where it plays.
+const CLEAN_BLOCK_SEC = 5;
+const CLEAN_RANGE_DB = 27;
+const CLEAN_TOP_SHARE = 0.95;
+const CLEAN_FLOOR_SHARE = 0.05;
+
+/**
+ * Whether nothing loud sits behind the speech, so the pauses between phrases show in the
+ * raw energy. Such audio gains nothing from the denoiser (see README, "Faint and noisy speech").
+ * A block without any sound above AUDIBLE_DB counts as clean.
+ * @param {Float32Array} samples Mono samples.
+ * @param {number} sampleRate Samples per second.
+ * @return {boolean} False when some block has sound without a quiet floor under it.
+ */
+export function isCleanAudio(samples, sampleRate) {
+  const energies = computeFrameEnergies(samples, sampleRate, 20);
+  const perBlock = Math.max(1, Math.round(CLEAN_BLOCK_SEC / frameSeconds(sampleRate, 20)));
+  for (let at = 0; at < energies.length;) {
+    let end = Math.min(energies.length, at + perBlock);
+    // A tail shorter than half a block is judged together with the block before it.
+    if (energies.length - end < perBlock / 2) end = energies.length;
+    const sorted = Float32Array.from(energies.subarray(at, end)).sort();
+    const top = sorted[Math.floor(CLEAN_TOP_SHARE * (sorted.length - 1))];
+    const floor = sorted[Math.floor(CLEAN_FLOOR_SHARE * (sorted.length - 1))];
+    if (top > AUDIBLE_DB && top - floor < CLEAN_RANGE_DB) return false;
+    at = end;
+  }
+  return true;
+}
+
 /**
  * Frame energies, speech threshold and frame duration for one buffer.
  * @param {Float32Array} samples Mono samples.

@@ -771,6 +771,30 @@ body {
     pointer-events: none;
 }
 
+/* Speech density graph (SubtitleGraph.mjs). Bottom edge sits on the top of the
+   hovered bar (bar top is 4px into the 14px container). No z-index and placed
+   before .seek_preview in the DOM, so the preview popup paints on top of it. */
+.fluid_controls_progress_container .subtitle_graph {
+    position: absolute;
+    left: 0px;
+    bottom: 10px;
+    width: 100%;
+    height: 36px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s;
+}
+
+.fluid_controls_progress_container .subtitle_graph path {
+    fill: var(--subtitle-graph-fill-color, rgba(255, 255, 255, 0.35));
+    stroke: none;
+}
+
+.fluid_controls_progress_container:hover .subtitle_graph,
+.fluid_controls_progress_container.freeze .subtitle_graph {
+    opacity: 1;
+}
+
 .fluid_controls_progress_container .seek_preview_tip>div {
     border-width: 5px;
     border-style: solid;

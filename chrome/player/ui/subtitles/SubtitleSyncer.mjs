@@ -20,6 +20,7 @@ export class SubtitleSyncer extends EventEmitter {
     if (!this.started) return;
     this.trackToSync.shift(delta);
     this.client.interfaceController.subtitlesManager.renderSubtitles();
+    this.client.interfaceController.subtitlesManager.emit('tracksChanged');
   }
 
   setup() {
@@ -52,6 +53,7 @@ export class SubtitleSyncer extends EventEmitter {
         grabStartTrack = e.clientX;
         this.trackToSync.shift(delta / this.ui.timelineTrack.clientWidth * video.duration);
         this.client.interfaceController.subtitlesManager.renderSubtitles();
+        this.client.interfaceController.subtitlesManager.emit('tracksChanged');
       }
     });
   }

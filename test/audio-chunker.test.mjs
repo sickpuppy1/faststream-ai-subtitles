@@ -8,6 +8,7 @@ import {
   computeFrameEnergies,
   detectSpeech,
   findCutPoint,
+  hasAudibleSound,
   hasSpeech,
   planChunks,
   speechRatio,
@@ -229,4 +230,36 @@ test('planChunks on 30 s of noise runs under 20 ms', () => {
   planChunks(samples, SR, opts);
   const ms = performance.now() - t0;
   assert.ok(ms < 20, `took ${ms.toFixed(2)} ms`);
+});
+
+test('hasAudibleSound keeps a whisper under a steady music bed that hasSpeech rejects', () => {
+  const seconds = 8;
+  const n = seconds * SR;
+  const rand = mulberry32(11);
+  const samples = new Float32Array(n);
+  // Steady "music" bed, ~-40 dBFS, for the whole buffer: it sets the noise floor.
+  const bed = 10 ** (-40 / 20) * Math.SQRT2 / 2;
+  // Whisper stand-in: noise ~-42 dBFS from 2 s to 5 s, quieter than the bed.
+  const whisper = 10 ** (-42 / 20);
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    samples[i] = bed * (Math.sin(2 * Math.PI * 220 * t) + Math.sin(2 * Math.PI * 330 * t + 1));
+    if (t > 2 && t < 5) samples[i] += whisper * (rand() * 2 - 1) * Math.sqrt(3);
+  }
+  assert.equal(hasSpeech(samples, SR), false);
+  assert.equal(hasAudibleSound(samples, SR), true);
+});
+
+test('hasAudibleSound rejects near-silence', () => {
+  // makeSignal's bed is -70 dBFS; scaled by -10 dB it is -80, well under the gate.
+  const quieter = (x) => x.map((v) => v * 10 ** (-10 / 20));
+  assert.equal(hasAudibleSound(quieter(makeSignal(5, [], 9)), SR), false);
+  assert.equal(hasAudibleSound(quieter(makeSignal(5, [[1, 1.2]], 9)), SR), false);
+  assert.equal(hasAudibleSound(quieter(makeSignal(5, [[1, 1.5]], 9)), SR), true);
+});
+
+test('hasAudibleSound keeps sound at -66 dBFS (faint speech level the -60 gate dropped)', () => {
+  const level = 10 ** (-66 / 20) * Math.SQRT2;
+  const tone = Float32Array.from({length: 3 * SR}, (_, i) => level * Math.sin(2 * Math.PI * 200 * i / SR));
+  assert.equal(hasAudibleSound(tone, SR), true);
 });

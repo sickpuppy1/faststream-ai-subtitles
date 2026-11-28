@@ -6,11 +6,15 @@ import {
   buildCuesFromText,
   filterSegments,
   finalizeCues,
+  findUnheardSpans,
+  isAlreadyInLanguage,
   isCJK,
   isHallucination,
+  isPromptEcho,
   mergeSeam,
   normalizeText,
   splitTextForCues,
+  textOverlap,
   wrapText,
 } from '../chrome/player/transcription/CueBuilder.mjs';
 
@@ -288,6 +292,39 @@ describe('buildCuesFromAlignedText', async () => {
     assert.strictEqual(buildCuesFromAlignedText('全然違う文章です。', segments, 0), null);
   });
 
+  test('a line whisper did not hear shares the time between its neighbours instead of being squeezed', () => {
+    const timedLine = (text, start, end) => {
+      const list = text.split(' ');
+      const step = (end - start) / list.length;
+      return {start, end, text, words: words(list.map((w, i) => [w, start + i * step, start + (i + 1) * step]))};
+    };
+    // whisper-1 wrote the Japanese line of this English-Japanese-English chunk in English.
+    const segments = [
+      timedLine('Did you get a chance to look at the new menu?', 0, 5.2),
+      timedLine('By the way, have you checked this material?', 5.5, 13.2),
+      timedLine('Yes, I think I will order the salmon.', 13.5, 19),
+    ];
+    const text = 'Did you get a chance to look at the new menu? ところで、この資料はもう確認しましたか？ Yes, I think I will order the salmon.';
+    const cues = buildCuesFromAlignedText(text, segments, 0);
+    const ja = cues.find((c) => c.text.includes('資料'));
+    assert.ok(Math.abs(ja.start - 5.2) < 0.3 && Math.abs(ja.end - 13.5) < 0.3, `ja cue ${ja.start}-${ja.end}`);
+
+    // whisper left out the trailing Japanese line: it runs to the chunk end, not 0.2 s after the last word.
+    const tail = buildCuesFromAlignedText('Did you get a chance to look at the new menu? どうでしたか？', [segments[0]], 0, {chunkDuration: 10});
+    assert.ok(tail[1].start >= 5.1 && tail[1].end > 9.9, `tail ${tail[1].start}-${tail[1].end}`);
+  });
+
+  test('ignores a word timestamp that is impossibly fast', () => {
+    // whisper-1 timed the whole Japanese sentence as one word in the last 0.5 s of the chunk.
+    const segments = [
+      {start: 0, end: 5.1, text: 'No problem at all.', words: words([['No', 0, 1], ['problem', 1, 1.4], ['at', 1.4, 1.7], ['all', 1.7, 5.1]])},
+      {start: 7.96, end: 8.48, text: 'ありがとうございます。とても助かります。', words: words([['ありがとうございます。とても助かります。', 7.96, 8.48]])},
+    ];
+    const cues = buildCuesFromAlignedText('No problem at all. ありがとうございます。とても助かります。', segments, 0, {chunkDuration: 8.5});
+    const ja = cues.filter((c) => /[ぁ-ん]/.test(c.text));
+    assert.ok(ja[0].start < 5.5 && ja[ja.length - 1].end > 8.4, `ja ${ja[0].start}-${ja[ja.length - 1].end}`);
+  });
+
   test('keeps text that aligned to nothing', () => {
     const segments = [{start: 0, end: 3, text: 'good morning everyone', words: words([['good', 0, 0.5], ['morning', 0.5, 1.2], ['everyone', 1.2, 2.0]])}];
     const cues = buildCuesFromAlignedText('Good morning everyone. Zyx qwv.', segments, 0);
@@ -325,5 +362,84 @@ describe('Japanese line breaks', async () => {
     const out = wrapText('そうですね、午後から少し雨が降るみたいなので、');
     assert.ok(!out.includes('少\nし'), out);
     assert.ok(out.split('\n').every((l) => Array.from(l).length <= 16), out);
+  });
+});
+
+describe('isPromptEcho', () => {
+  const prompt = 'ありがとうございます。とても助かります。本当にいつもすみません。コーヒーでも飲みに行きませんか?';
+  test('drops a transcript that repeats the prompt', () => {
+    assert.equal(isPromptEcho(prompt, prompt), true);
+    assert.equal(isPromptEcho('本当にいつもすみません。コーヒーでも飲みに行きませんか?', prompt), true);
+  });
+  test('keeps short genuine repeats and new text', () => {
+    assert.equal(isPromptEcho('ありがとうございます。', prompt), false);
+    assert.equal(isPromptEcho('Thank you very much.', 'I said thank you very much, and then we left the station together.'), false);
+    assert.equal(isPromptEcho('窓際の席がとても落ち着くんです。', prompt), false);
+    assert.equal(isPromptEcho('anything', ''), false);
+    assert.equal(isPromptEcho('', prompt), false);
+  });
+});
+
+describe('isAlreadyInLanguage', () => {
+  test('keeps a line only when the chunk is in the target language and the script agrees', () => {
+    assert.equal(isAlreadyInLanguage('Did you get a chance to look at the new menu yet?', 'en', 'en'), true);
+    assert.equal(isAlreadyInLanguage('今日はいい天気ですね。', 'ja', 'ja'), true);
+    assert.equal(isAlreadyInLanguage('Did you get a chance?', 'ja', 'en'), false);
+  });
+
+  test('a Japanese line in a chunk labelled English is still translated', () => {
+    // whisper-1 labelled a chunk of two English lines and one Japanese line "en".
+    assert.equal(isAlreadyInLanguage('ところで、この資料はもう確認しましたか?', 'en', 'en'), false);
+    assert.equal(isAlreadyInLanguage('Thanks for helping me move.', 'ja', 'ja'), false);
+  });
+
+  test('unknown chunk or target language never skips translation', () => {
+    assert.equal(isAlreadyInLanguage('Hello there', '', 'en'), false);
+    assert.equal(isAlreadyInLanguage('Hello there', 'en', ''), false);
+  });
+});
+
+describe('findUnheardSpans', () => {
+  // Spreads a sentence's words evenly over [start, end] like whisper-1 word timestamps.
+  const timed = (text, start, end) => {
+    const list = text.split(' ');
+    const step = (end - start) / list.length;
+    return {start, end, text, words: list.map((word, i) => ({word, start: start + i * step, end: start + (i + 1) * step}))};
+  };
+  // gpt-4o-mini-transcribe wrote only the English; whisper-1 heard the Japanese line and wrote it in English.
+  const segments = [
+    timed('It looks really fresh in the photos online.', 0, 5.4),
+    timed('How was it? Was the food delicious? What did you order?', 5.8, 10.4),
+    timed('Sounds good. I will call the restaurant tomorrow.', 11.5, 16.4),
+  ];
+  const text = 'It looks really fresh in the photos online. Sounds good. I will call the restaurant tomorrow.';
+
+  test('finds speech the timing transcript has but the text left out', () => {
+    const spans = findUnheardSpans(text, segments);
+    assert.equal(spans.length, 1);
+    assert.ok(Math.abs(spans[0].start - 5.7) < 0.15, `start ${spans[0].start}`);
+    assert.ok(Math.abs(spans[0].end - 10.5) < 0.15, `end ${spans[0].end}`);
+  });
+
+  test('widens to the surrounding pause, by at most 1 s per side', () => {
+    const [near] = findUnheardSpans(text, segments, [{start: 0, end: 5.4}, {start: 5.75, end: 11.2}, {start: 11.5, end: 16.4}]);
+    assert.ok(Math.abs(near.end - 11.3) < 0.01, `end ${near.end}`);
+    const [far] = findUnheardSpans(text, segments, [{start: 5.75, end: 12.5}]);
+    assert.ok(Math.abs(far.end - 10.5) < 0.01, `end ${far.end}`);
+  });
+
+  test('returns nothing when the text has everything, or only spells a word differently', () => {
+    assert.deepEqual(findUnheardSpans('It looks really fresh in the photos online.', [segments[0]]), []);
+    assert.deepEqual(findUnheardSpans('It looks really fresh in the pictures online.', [segments[0]]), []);
+    assert.deepEqual(findUnheardSpans(text, []), []);
+  });
+});
+
+describe('textOverlap', () => {
+  test('share of character trigrams found in the other text', () => {
+    assert.equal(textOverlap('どうでしたか？', 'Sounds good. どうでしたか? Yes.'), 1);
+    assert.equal(textOverlap('どうでしたか？', 'Sounds good. I will call the restaurant.'), 0);
+    assert.ok(textOverlap('I will call the restaurant tomorrow', 'I will call the restaurant') > 0.6);
+    assert.equal(textOverlap('', 'anything'), 1);
   });
 });

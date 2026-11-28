@@ -1,0 +1,401 @@
+{
+ "rows": [
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "04",
+   "lang": "en",
+   "gate": true,
+   "text": "Did you get a chance to look at the new menu yet? I heard the lunch specials are really good this week."
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "10",
+   "lang": "en",
+   "gate": true,
+   "text": "Yes, I think I will order the salmon this time. It looks really fresh in the photos online."
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "15",
+   "lang": "en",
+   "gate": true,
+   "text": "Sounds good. I will call the restaurant tomorrow morning to confirm a table for four people."
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "20",
+   "lang": "en",
+   "gate": true,
+   "text": "Thanks for helping me move last weekend. I could not have carried the sofa without you."
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "24",
+   "lang": "en",
+   "gate": true,
+   "text": "No problem at all. See you on Monday. Have a great rest of your weekend."
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "01",
+   "lang": "ja",
+   "gate": true,
+   "text": "おはようございます。今日は、すごくいい天気ですね。昨日の夜は雨だったので、ほっとしました。"
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "05",
+   "lang": "ja",
+   "gate": true,
+   "text": "昨日の夜、駅の近くに新しいレストランができたので、友達と一緒に行ってきました。とても混んでいました。"
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "07",
+   "lang": "ja",
+   "gate": true,
+   "text": "はい、特にパスタが本当に美味しかったです。ソースもあっさりしていて、店員さんも親切でした。"
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "12",
+   "lang": "ja",
+   "gate": true,
+   "text": "それじゃあ、土曜日の12時に駅の前で待ち合わせしましょう。改札を出たところで待っていますね。"
+  },
+  {
+   "cond": "quiet -45 / noise -62",
+   "id": "18",
+   "lang": "ja",
+   "gate": true,
+   "text": "コーヒーでも飲みに行きませんか?近くにいいカフェがあるんですよ。窓際の席が、とても落ち着くんです。"
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "04",
+   "lang": "en",
+   "gate": true,
+   "text": "Did you get a chance to look at the new menu yet? I heard the lunch specials are really good this week."
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "10",
+   "lang": "en",
+   "gate": true,
+   "text": "Yes, I think I will order the salmon this time. It looks really fresh in the photos online."
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "15",
+   "lang": "en",
+   "gate": true,
+   "text": "Sounds good. I will call the restaurant tomorrow morning to confirm a table for four people."
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "20",
+   "lang": "en",
+   "gate": true,
+   "text": "Thanks for helping me move last weekend. I could not have carried the sofa without you."
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "24",
+   "lang": "en",
+   "gate": true,
+   "text": "No problem at all. See you on Monday. Have a great rest of your weekend."
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "01",
+   "lang": "ja",
+   "gate": true,
+   "text": "おはようございます。今日はすごくいい天気ですね。昨日の夜は雨が降ったので、ホッとしました。"
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "05",
+   "lang": "ja",
+   "gate": true,
+   "text": "昨日の夜、駅の近くに新しいレストランができたので、友達と一緒に行ってきました。とても混んでいました。"
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "07",
+   "lang": "ja",
+   "gate": true,
+   "text": "はい、特にパスタが本当においしかったです。ソースもあっさりしていて、店員さんも親切でした。"
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "12",
+   "lang": "ja",
+   "gate": true,
+   "text": "それじゃあ、土曜日の12時に駅の前で待ち合わせしましょう。改札を出たところで待っていますね。"
+  },
+  {
+   "cond": "faint -55 / noise -68",
+   "id": "18",
+   "lang": "ja",
+   "gate": true,
+   "text": "コーヒーでも飲みに行きませんか?近くにいいカフェがあるんですよ。窓際の席が、とても落ち着くんです。"
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "04",
+   "lang": "en",
+   "gate": true,
+   "text": "Did you get a chance to look at the new menu yet? I heard the lunch specials are really good this week."
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "10",
+   "lang": "en",
+   "gate": true,
+   "text": "Yes, I think I will order the salmon this time. It looks really fresh in the photos online."
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "15",
+   "lang": "en",
+   "gate": true,
+   "text": "Sounds good. I will call the restaurant tomorrow morning to confirm a table for four people."
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "20",
+   "lang": "en",
+   "gate": true,
+   "text": "Thanks for helping me move last weekend. I could not have carried the sofa without you."
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "24",
+   "lang": "en",
+   "gate": true,
+   "text": "No problem at all. See you on Monday. Have a great rest of your weekend."
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "01",
+   "lang": "ja",
+   "gate": true,
+   "text": "おはようございます。今日はすごくいい天気ですね。昨日の夜は雨が降ったので、ほっとしました。"
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "05",
+   "lang": "ja",
+   "gate": true,
+   "text": "昨日の夜、駅の近くに新しいレストランができたので、友達と一緒に行ってきました。とても混んでいました。"
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "07",
+   "lang": "ja",
+   "gate": true,
+   "text": "はい、特にパスタが本当に美味しかったです。ソースもあっさりしていて、店員さんも親切でした。"
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "12",
+   "lang": "ja",
+   "gate": true,
+   "text": "それじゃあ、土曜日の12時に駅の前で待ち合わせしましょう。改札を出たところで待っていますね。"
+  },
+  {
+   "cond": "very faint -63 / noise -75",
+   "id": "18",
+   "lang": "ja",
+   "gate": true,
+   "text": "コーヒーでも飲みに行きませんか? 近くにいいカフェがあるんですよ。 窓際の席が、とても落ち着くんです。"
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "04",
+   "lang": "en",
+   "gate": true,
+   "text": "Did you get a chance to look at the new menu yet? I heard the lunch specials are really good this week."
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "10",
+   "lang": "en",
+   "gate": true,
+   "text": "Yes, I think I will order the salmon this time. It looks really fresh in the photos online."
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "15",
+   "lang": "en",
+   "gate": true,
+   "text": "Sounds good. I will call the restaurant tomorrow morning to confirm a table for four people."
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "20",
+   "lang": "en",
+   "gate": true,
+   "text": "Thanks for helping me move last weekend. I could not have carried the sofa without you."
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "24",
+   "lang": "en",
+   "gate": true,
+   "text": "No problem at all. See you on Monday. Have a great rest of your weekend."
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "01",
+   "lang": "ja",
+   "gate": true,
+   "text": "おはようございます。今日は、すごくいい天気ですね。昨日の夜は雨だったので、ほっとしました。"
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "05",
+   "lang": "ja",
+   "gate": true,
+   "text": "昨日の夜、駅の近くに新しいレストランができたので、友達と一緒に行ってきました。とても混んでいました。"
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "07",
+   "lang": "ja",
+   "gate": true,
+   "text": "はい、特にパスタが本当に美味しかったです。ソースもあっさりしていて、店員さんも親切でした。"
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "12",
+   "lang": "ja",
+   "gate": true,
+   "text": "それじゃあ、土曜日の12時に駅の前で待ち合わせしましょう。改札を出たところで待っていますね。"
+  },
+  {
+   "cond": "under music -46 / music -38",
+   "id": "18",
+   "lang": "ja",
+   "gate": true,
+   "text": "コーヒーでも飲みに行きませんか? 近くにいいカフェがあるんですよ。窓際の席が、とても落ち着くんです。"
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "04",
+   "lang": "en",
+   "gate": true,
+   "text": "Did you get a chance to look at the new menu yet? I heard the lunch specials are really good this week."
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "10",
+   "lang": "en",
+   "gate": true,
+   "text": "Yes, I think I will order the salmon this time. It looks really fresh in the photos online."
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "15",
+   "lang": "en",
+   "gate": true,
+   "text": "Sounds good. I will call the restaurant tomorrow morning to confirm a table for four people."
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "20",
+   "lang": "en",
+   "gate": true,
+   "text": "Thanks for helping me move last weekend. I could not have carried the sofa without you."
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "24",
+   "lang": "en",
+   "gate": true,
+   "text": "No problem at all. See you on Monday. Have a great rest of your weekend."
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "01",
+   "lang": "ja",
+   "gate": true,
+   "text": "おはようございます。今日は、すごくいい天気ですね。昨日の夜は雨が降ったので、ほっとしました。"
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "05",
+   "lang": "ja",
+   "gate": true,
+   "text": "昨日の夜、駅の近くに新しいレストランができたので、友達と一緒に行ってきました。とても混んでいました。"
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "07",
+   "lang": "ja",
+   "gate": true,
+   "text": "はい、特にパスタが本当に美味しかったです。ソースもあっさりしていて、店員さんも親切でした。"
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "12",
+   "lang": "ja",
+   "gate": true,
+   "text": "それじゃあ、土曜日の12時に駅の前で待ち合わせしましょう。改札を出たところで待っていますね。"
+  },
+  {
+   "cond": "faint -55 after loud music -20",
+   "id": "18",
+   "lang": "ja",
+   "gate": true,
+   "text": "コーヒーでも飲みに行きませんか? 近くにいいカフェがあるんですよ。窓際の席がとても落ち着くんです。"
+  }
+ ],
+ "bedRows": [
+  {
+   "cond": "noise only -62",
+   "gate": true,
+   "text": ""
+  },
+  {
+   "cond": "noise only -62",
+   "gate": true,
+   "text": ""
+  },
+  {
+   "cond": "noise only -62",
+   "gate": true,
+   "text": ""
+  },
+  {
+   "cond": "noise only -75",
+   "gate": false,
+   "text": ""
+  },
+  {
+   "cond": "noise only -75",
+   "gate": false,
+   "text": ""
+  },
+  {
+   "cond": "noise only -75",
+   "gate": false,
+   "text": ""
+  },
+  {
+   "cond": "music only -38",
+   "gate": true,
+   "text": ""
+  },
+  {
+   "cond": "music only -38",
+   "gate": true,
+   "text": ""
+  },
+  {
+   "cond": "music only -38",
+   "gate": true,
+   "text": ""
+  }
+ ]
+}

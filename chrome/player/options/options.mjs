@@ -22,6 +22,7 @@ import {ColorThemes} from './defaults/ColorThemes.mjs';
 const AI_SUBS_PROVIDER_MODELS = {
   openai: {model: 'gpt-transcribe', translateModel: 'gpt-4.1-mini'},
   groq: {model: 'whisper-large-v3-turbo', translateModel: 'llama-3.3-70b-versatile'},
+  experientiallabs: {model: 'gpt-4o-mini-transcribe', translateModel: 'gemini-2.5-flash-lite'},
   custom: {model: 'whisper-1', translateModel: ''},
 };
 // Spoken language codes (ISO 639-1). '' = auto-detect. Labels come from options_aisubs_lang_<code>.
@@ -40,6 +41,7 @@ const playMP4URLs = document.getElementById('playmp4urls');
 const downloadAll = document.getElementById('downloadall');
 const keybindsList = document.getElementById('keybindslist');
 const autoEnableURLSInput = document.getElementById('autoEnableURLs');
+const rememberEnabledSites = document.getElementById('rememberenabledsites');
 const autoSub = document.getElementById('autosub');
 const maxSpeed = document.getElementById('maxspeed');
 const maxSize = document.getElementById('maxsize');
@@ -50,6 +52,8 @@ const qualityMenu = document.getElementById('quality');
 const aiSubsAutoGenerate = document.getElementById('aisubsautogen');
 const aiSubsWaitFirstLine = document.getElementById('aisubswaitfirst');
 const aiSubsPreciseTiming = document.getElementById('aisubsprecisetiming');
+const aiSubsDenoise = document.getElementById('aisubsdenoise');
+const aiSubsHideBgVoices = document.getElementById('aisubshidebgvoices');
 const aiSubsProvider = document.getElementById('aisubsprovider');
 const aiSubsApiKey = document.getElementById('aisubsapikey');
 const aiSubsApiKeyToggle = document.getElementById('aisubsapikeytoggle');
@@ -75,6 +79,7 @@ const miniPos = document.getElementById('minipos');
 const daltonizerType = document.getElementById('daltonizerType');
 const daltonizerStrength = document.getElementById('daltonizerStrength');
 const previewEnabled = document.getElementById('previewenabled');
+const showSubtitleGraph = document.getElementById('showsubtitlegraph');
 const replaceDelay = document.getElementById('replacedelay');
 const colorTheme = document.getElementById('colortheme');
 const ytPlayerID = document.getElementById('ytplayerid');
@@ -125,6 +130,7 @@ async function loadOptions(newOptions) {
   playStreamURLs.checked = !!Options.playStreamURLs;
   playMP4URLs.checked = !!Options.playMP4URLs;
   previewEnabled.checked = !!Options.previewEnabled;
+  showSubtitleGraph.checked = !!Options.showSubtitleGraph;
   autoSub.checked = !!Options.autoEnableBestSubtitles;
   autoplayYoutube.checked = !!Options.autoplayYoutube;
   autoplayNext.checked = !!Options.autoplayNext;
@@ -150,6 +156,8 @@ async function loadOptions(newOptions) {
   aiSubsAutoGenerate.checked = !!Options.aiSubtitles.autoGenerate;
   aiSubsWaitFirstLine.checked = Options.aiSubtitles.waitForFirstLine !== false;
   aiSubsPreciseTiming.checked = Options.aiSubtitles.preciseTiming !== false;
+  aiSubsDenoise.checked = Options.aiSubtitles.denoise !== false;
+  aiSubsHideBgVoices.checked = Options.aiSubtitles.hideBackgroundVoices === true;
   setSelectMenuValue(aiSubsProvider, Options.aiSubtitles.provider);
   aiSubsBaseUrl.value = Options.aiSubtitles.baseUrl || '';
   aiSubsModel.value = Options.aiSubtitles.model || '';
@@ -196,6 +204,7 @@ async function loadOptions(newOptions) {
   });
 
   autoEnableURLSInput.value = Options.autoEnableURLs.join('\n');
+  rememberEnabledSites.checked = Options.rememberEnabledSites !== false;
 
   if (Options.dev) {
     document.getElementById('dev').style.display = '';
@@ -473,6 +482,11 @@ previewEnabled.addEventListener('change', () => {
   optionChanged();
 });
 
+showSubtitleGraph.addEventListener('change', () => {
+  Options.showSubtitleGraph = showSubtitleGraph.checked;
+  optionChanged();
+});
+
 storeProgress.addEventListener('change', () => {
   Options.storeProgress = storeProgress.checked;
   optionChanged();
@@ -497,6 +511,16 @@ ytPlayerID.addEventListener('change', () => {
 // AI subtitles inputs
 aiSubsPreciseTiming.addEventListener('change', () => {
   Options.aiSubtitles.preciseTiming = aiSubsPreciseTiming.checked;
+  optionChanged();
+});
+
+aiSubsDenoise.addEventListener('change', () => {
+  Options.aiSubtitles.denoise = aiSubsDenoise.checked;
+  optionChanged();
+});
+
+aiSubsHideBgVoices.addEventListener('change', () => {
+  Options.aiSubtitles.hideBackgroundVoices = aiSubsHideBgVoices.checked;
   optionChanged();
 });
 
@@ -639,6 +663,11 @@ WebUtils.setupTabIndex(document.getElementById('resetdefault'));
 
 autoEnableURLSInput.addEventListener('change', (e) => {
   Options.autoEnableURLs = autoEnableURLSInput.value.split('\n').map((o)=>o.trim()).filter((o)=>o.length);
+  optionChanged();
+});
+
+rememberEnabledSites.addEventListener('change', () => {
+  Options.rememberEnabledSites = rememberEnabledSites.checked;
   optionChanged();
 });
 
