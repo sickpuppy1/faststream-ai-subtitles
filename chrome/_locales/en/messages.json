@@ -932,6 +932,9 @@
     "options_general_previewenabled": {
         "message": "Show preview when hovering over the timeline"
     },
+    "options_general_showsubtitlegraph": {
+        "message": "Show speech graph from subtitles when hovering over the timeline"
+    },
     "options_general_analyze": {
         "message": "Automatically analyze sequential videos for intros/outros\n(turn off if you have CPU performance issues)"
     },
@@ -1088,6 +1091,9 @@
     "options_autourl_body": {
         "message": "Will automatically enable the extension upon visiting these URLs and disable upon leaving. One URL per line, pages starting with that URL will also match. For regex, prepend with a tilde (~). One regex per line. To exclude sites, prepend with an exclamation mark (!)."
     },
+    "options_autourl_remember": {
+        "message": "Remember sites I turn FastStream on for (clicking the icon again forgets the site)"
+    },
     "options_autourl_hint": {
         "message": "Hint: Test regex on"
     },
@@ -1171,6 +1177,12 @@
     },
     "options_aisubs_precisetiming": {
         "message": "Precise timing: also send audio to whisper-1 for word timestamps (OpenAI and Experiential Labs, about double the cost)"
+    },
+    "options_aisubs_denoise": {
+        "message": "Clean up noisy audio: turn down music and noise behind speech before it is sent (runs on this computer, under a tenth of a second of processor time per chunk)"
+    },
+    "options_aisubs_hidebgvoices": {
+        "message": "Hide quieter background voices: leave out lines of a softer voice talking over or right after the main speaker (fewer background lines, but a real soft line can be hidden too)"
     },
     "options_aisubs_waitfirstline": {
         "message": "When playback starts, wait up to 2.5 s for the first AI subtitle so it is on screen from the first word"

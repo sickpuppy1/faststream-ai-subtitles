@@ -300,9 +300,26 @@ describe('translate', () => {
       assert.deepEqual(payload.response_format, {type: 'json_object'});
       assert.match(payload.messages[0].content, /from Japanese into English/);
       assert.match(payload.messages[0].content, /exactly 2 translated strings/);
-      const user = JSON.parse(payload.messages[1].content);
-      assert.deepEqual(user.lines, ['こんにちは', '世界']);
-      assert.deepEqual(user.context, ['b', 'c', 'd', 'e']);
+      assert.match(payload.messages[0].content, /already in English is returned unchanged/);
+      // Context sits in the system message, apart from the lines (the model translated it in place of the lines otherwise).
+      assert.match(payload.messages[0].content, /For context only, the lines spoken just before were: \["b","c","d","e"\]\. Do not translate or repeat them\./);
+      assert.deepEqual(JSON.parse(payload.messages[1].content), ['こんにちは', '世界']);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it('leaves the context sentence out when there is no context', async () => {
+    const mock = await startMock((n, req, res) => reply(res, 200, {
+      choices: [{message: {content: JSON.stringify({t: ['Hello']})}}],
+    }));
+    try {
+      const provider = new TranscriptionProvider({baseUrl: mock.baseUrl, model: 'whisper-1', translateModel: 'm', maxRetries: 0});
+      await provider.translate(['こんにちは'], {targetLanguage: 'English'});
+      const payload = JSON.parse(mock.requests[0].raw.toString('utf8'));
+      assert.doesNotMatch(payload.messages[0].content, /context/i);
+      assert.doesNotMatch(payload.messages[0].content, / from /);
+      assert.deepEqual(JSON.parse(payload.messages[1].content), ['こんにちは']);
     } finally {
       await mock.close();
     }

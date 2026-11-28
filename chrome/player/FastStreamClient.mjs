@@ -64,6 +64,7 @@ export class FastStreamClient extends EventEmitter {
       storeProgress: false,
       disableLoadProgress: false,
       previewEnabled: true,
+      showSubtitleGraph: true,
       autoplayNext: false,
       singleClickAction: ClickActions.HIDE_CONTROLS,
       doubleClickAction: ClickActions.PLAY_PAUSE,
@@ -345,6 +346,7 @@ export class FastStreamClient extends EventEmitter {
     this.options.videoDaltonizerStrength = options.videoDaltonizerStrength;
     this.options.videoZoom = options.videoZoom;
     this.options.previewEnabled = options.previewEnabled;
+    this.options.showSubtitleGraph = options.showSubtitleGraph;
     this.options.videoDelay = options.videoDelay;
     document.body.dataset.theme = options.colorTheme;
     // save color theme to local storage
@@ -389,6 +391,7 @@ export class FastStreamClient extends EventEmitter {
 
     this.updateHasDownloadSpace();
     this.interfaceController.updateAutoNextIndicator();
+    this.interfaceController.subtitleGraph.scheduleRedraw();
 
     this.syncedAudioPlayer?.setVideoDelay(this.options.videoDelay);
   }

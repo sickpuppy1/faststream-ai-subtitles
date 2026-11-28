@@ -1,5 +1,5 @@
 import {TARGET_SAMPLE_RATE} from './AudioDecoder.mjs';
-import {findCutPoint, computeFrameEnergies, speechThreshold, hasSpeech} from './AudioChunker.mjs';
+import {findCutPoint, computeFrameEnergies, speechThreshold, hasSpeech, hasAudibleSound} from './AudioChunker.mjs';
 
 const LIVE_CHUNK = {minSec: 1.5, targetSec: 4, maxSec: 7};
 // An utterance is considered finished after this much trailing quiet.
@@ -154,8 +154,9 @@ export class LiveAudioTap {
     }
     if (hasSpeech(pcm, TARGET_SAMPLE_RATE)) {
       this.emit(seconds - END_SILENCE_SEC / 2);
-    } else if (seconds > LIVE_CHUNK.maxSec / 2) {
-      // Nothing but quiet so far; drop it instead of growing forever.
+    } else if (seconds > LIVE_CHUNK.maxSec / 2 && !hasAudibleSound(pcm, TARGET_SAMPLE_RATE)) {
+      // Near-silence only; drop it instead of growing forever. Faint but audible
+      // audio (whispers) is kept and goes out with the maxSec cut above.
       this.drop(seconds - END_SILENCE_SEC);
     }
   }

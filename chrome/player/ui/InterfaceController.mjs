@@ -22,6 +22,7 @@ import {OptionsWindow} from './OptionsWindow.mjs';
 import {ProgressBar} from './ProgressBar.mjs';
 import {SaveManager} from './SaveManager.mjs';
 import {StatusManager, StatusTypes} from './StatusManager.mjs';
+import {SubtitleGraph} from './SubtitleGraph.mjs';
 import {SubtitlesManager} from './subtitles/SubtitlesManager.mjs';
 import {ToolManager} from './ToolManager.mjs';
 import {VolumeControls} from './VolumeControls.mjs';
@@ -113,6 +114,12 @@ export class InterfaceController {
     });
     this.progressBar.setupUI();
 
+    this.subtitleGraph = new SubtitleGraph(this.client);
+    this.subtitleGraph.setupUI();
+    this.subtitlesManager.on('tracksChanged', () => {
+      this.subtitleGraph.scheduleRedraw();
+    });
+
     this.volumeControls = new VolumeControls(this.client);
     this.volumeControls.on('volume', (volume)=>{
       this.client.setVolume(volume);
@@ -202,6 +209,7 @@ export class InterfaceController {
 
     this.resetPreviewVideo();
     this.progressBar.reset();
+    this.subtitleGraph.reset();
     this.saveManager.reset();
     this.failed = false;
     this.setStatusMessage('error', null, 'error');
@@ -942,6 +950,7 @@ export class InterfaceController {
       this.stopProgressLoop();
     }
     this.timeUpdated();
+    this.subtitleGraph.scheduleRedraw();
   }
 
   runProgressLoop() {

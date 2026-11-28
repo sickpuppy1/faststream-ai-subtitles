@@ -5597,6 +5597,9 @@
         "zh_CN": "在时间轴悬停时显示预览",
         "zh_TW": "在時間軸上懸停時顯示預覽"
     },
+    "options_general_showsubtitlegraph": {
+        "en": "Show speech graph from subtitles when hovering over the timeline"
+    },
     "options_general_analyze": {
         "en": "Automatically analyze sequential videos for intros/outros\n(turn off if you have CPU performance issues)",
         "de": "Automatische Analyse sequenzieller Videos auf Intros/Outros\n(Schalte dies aus falls du CPU Performanz Probleme hast)",
@@ -6533,6 +6536,9 @@
         "zh_CN": "访问这些 URL 时会自动启用扩展，离开时会自动禁用。每行一个 URL，以该 URL 开头的页面也会匹配。使用正则时在前面加波浪号 (~)，每行一个正则。要排除站点，在前面加感叹号 (!)。",
         "zh_TW": "造訪這些網址時會自動啟用擴充功能，離開時會自動停用。每行一個網址，且以該網址開頭的頁面也會被匹配。若為正則表達式，請在前面加上波浪號 (~)，每行一個正則。若要排除網站，請在前面加上驚嘆號 (!)。"
     },
+    "options_autourl_remember": {
+        "en": "Remember sites I turn FastStream on for (clicking the icon again forgets the site)"
+    },
     "options_autourl_hint": {
         "en": "Hint: Test regex on",
         "de": "Hinweise: Teste Regex auf",
@@ -6976,6 +6982,12 @@
     },
     "options_aisubs_precisetiming": {
         "en": "Precise timing: also send audio to whisper-1 for word timestamps (OpenAI and Experiential Labs, about double the cost)"
+    },
+    "options_aisubs_denoise": {
+        "en": "Clean up noisy audio: turn down music and noise behind speech before it is sent (runs on this computer, under a tenth of a second of processor time per chunk)"
+    },
+    "options_aisubs_hidebgvoices": {
+        "en": "Hide quieter background voices: leave out lines of a softer voice talking over or right after the main speaker (fewer background lines, but a real soft line can be hidden too)"
     },
     "options_aisubs_waitfirstline": {
         "en": "When playback starts, wait up to 2.5 s for the first AI subtitle so it is on screen from the first word"

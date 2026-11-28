@@ -2,9 +2,9 @@
 // stream at 1x, and measures AI subtitle readiness, timing and accuracy against
 // e2e/fixtures/out/groundtruth.json.
 //
-// Usage: node run.mjs [--variant hls-ts-disguised] [--seconds 200] [--seek 120@60]
+// Usage: node run.mjs [--variant hls-ts-disguised|hls-ts|hls-fmp4|dash|mp4|mixed-mp4|noisy-mp4|mixed-noisy-mp4|voices-mp4] [--seconds 200] [--seek 120@60]
 //        [--translate English] [--model gpt-transcribe] [--provider experientiallabs]
-//        [--precise off] [--tag name] [--headed]
+//        [--precise off] [--denoise off] [--tag name] [--headed] [--ext dir]
 // The key is read from ~/.config/subtitle-extension/<provider>_key (never from the repo).
 // openai and experientiallabs keys live there; other providers need their own file.
 import {chromium} from 'playwright';
@@ -17,13 +17,19 @@ import {fileURLToPath} from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const extensionPath = path.join(root, 'chrome');
-const groundTruth = JSON.parse(fs.readFileSync(path.join(root, 'e2e/fixtures/out/groundtruth.json'), 'utf8'));
-
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
   if (a.startsWith('--')) acc.push([a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]);
   return acc;
 }, []));
 const variant = args.page ? `page-${args.page}` : (args.variant || 'hls-ts-disguised');
+// --ext <dir>: load another unpacked copy of the extension (e.g. the code before a change) against the same fixtures.
+const loadedExtension = args.ext ? path.resolve(String(args.ext)) : extensionPath;
+// mixed-mp4: English-Japanese-English blocks with short pauses (node e2e/fixtures/make-mixed.mjs).
+// noisy-mp4: the mp4 fixture with music as loud as the speech under all of it (node e2e/fixtures/make-noisy.mjs).
+// mixed-noisy-mp4: the mixed fixture with a background (node e2e/fixtures/make-noisy.mjs --programme mixed); same ground truth.
+// voices-mp4: the mp4 fixture with a quieter, delayed copy of itself under it (node e2e/fixtures/make-voices.mjs).
+const fixtureDir = variant.startsWith('mixed-') ? 'e2e/fixtures/out/mixed' : 'e2e/fixtures/out';
+const groundTruth = JSON.parse(fs.readFileSync(path.join(root, fixtureDir, 'groundtruth.json'), 'utf8'));
 const playSeconds = Number(args.seconds || groundTruth.duration);
 const port = Number(args.port || 8765);
 const manifests = {
@@ -32,6 +38,10 @@ const manifests = {
   'hls-fmp4': 'fixtures/out/hls-fmp4/master.m3u8',
   'dash': 'fixtures/out/dash/manifest.mpd',
   'mp4': 'fixtures/out/mp4/video.mp4',
+  'mixed-mp4': 'fixtures/out/mixed/video.mp4',
+  'noisy-mp4': 'fixtures/out/noisy/video.mp4',
+  'mixed-noisy-mp4': 'fixtures/out/mixed-noisy/video.mp4',
+  'voices-mp4': 'fixtures/out/voices/video.mp4',
 };
 const streamUrl = `http://localhost:${port}/${manifests[variant]}`;
 const provider = args.provider || 'openai';
@@ -70,6 +80,61 @@ function errorRate(ref, hyp, lang) {
   return r.length ? levenshtein(r, h) / r.length : 0;
 }
 
+// Translated runs can't be scored against the Japanese ground truth, so each Japanese line has
+// content words that any reasonable English translation contains (regex alternatives, any case).
+// A line counts as recalled when at least half are present in the subtitles shown over it.
+const EN_KEYWORDS = {
+  'おはようございます。': ['morning', 'weather', 'rain'],
+  'そうですね。午後から': ['afternoon', 'umbrella'],
+  'じゃあ、折りたたみ': ['fold', 'umbrella', 'bag'],
+  '昨日の夜、駅の近く': ['restaurant', 'station', 'friend', 'crowded|busy|packed'],
+  'どうでしたか？': ['how was', 'food|dish|meal', 'order|get|have'],
+  'はい、特にパスタ': ['pasta', 'sauce', 'staff|server|waiter|clerk'],
+  '今度、一緒に': ['together', 'reserv|book'],
+  'いいですね。来週': ['weekend', 'park', 'lunch'],
+  '土曜日なら': ['saturday', 'morning', 'plans|schedule', 'ready|prepar'],
+  'それじゃあ、土曜日': ['saturday', 'noon|12|twelve', 'station', 'ticket|gate|turnstile'],
+  'わかりました。遅れ': ['late', 'train', 'early', 'leave|home|house'],
+  'ところで、この資料': ['document|material|file|paper', 'meeting', 'today'],
+  'まだです。': ['not yet', 'evening', 'mail'],
+  'ありがとうございます。とても助かります': ['thank', 'help', 'sorry'],
+  'コーヒーでも': ['coffee', 'caf', 'window', 'seat'],
+  'ぜひ。最近': ['walk', 'weekend', 'morning', 'air'],
+  'それはいいですね。どこか': ['park', 'recommend', 'quiet'],
+  '川沿いの公園': ['river', 'park', 'bench'],
+  'ありがとうございます。楽しみ': ['thank', 'forward', 'lunch|bento|boxed|food'],
+};
+const RECALLED_AT = 0.5;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+function lcsLength(a, b) {
+  const prev = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = a[i - 1] === b[j - 1] ? diag + 1 : Math.max(prev[j], prev[j - 1]);
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+}
+
+// Share of the spoken line that made it into the subtitles: characters (ja) or words (en) in order.
+// For a Japanese line in a run translated to English: share of its EN_KEYWORDS found instead.
+function recallOf(u, hyp, translateTo) {
+  if (translateTo && u.lang === 'ja') {
+    if (String(translateTo).toLowerCase() !== 'english') return NaN;
+    const key = Object.keys(EN_KEYWORDS).filter((k) => u.text.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+    if (!key) return NaN;
+    return EN_KEYWORDS[key].filter((k) => new RegExp(k, 'i').test(hyp)).length / EN_KEYWORDS[key].length;
+  }
+  const units = (s) => (u.lang === 'ja' ? Array.from(normalize(s)) :
+    s.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean));
+  const ref = units(u.text);
+  return ref.length ? lcsLength(ref, units(hyp)) / ref.length : 0;
+}
+
 function median(xs) {
   if (!xs.length) return NaN;
   const s = [...xs].sort((a, b) => a - b);
@@ -88,8 +153,8 @@ async function main() {
     headless: !args.headed,
     channel: 'chromium',
     args: [
-      `--disable-extensions-except=${extensionPath}`,
-      `--load-extension=${extensionPath}`,
+      `--disable-extensions-except=${loadedExtension}`,
+      `--load-extension=${loadedExtension}`,
       '--autoplay-policy=no-user-gesture-required',
     ],
     viewport: {width: 1280, height: 720},
@@ -103,7 +168,7 @@ async function main() {
     // Configure options + key through extension storage, exactly as the options page would.
     const setup = await context.newPage();
     await setup.goto(`chrome-extension://${extensionId}/player/options/index.html`);
-    await setup.evaluate(async ({apiKey, provider, model, translateTo, preciseTiming, autoEnable}) => {
+    await setup.evaluate(async ({apiKey, provider, model, translateTo, preciseTiming, denoise, autoEnable}) => {
       const stored = await chrome.storage.local.get('options');
       const options = stored.options ? JSON.parse(stored.options) : {};
       options.aiSubtitles = {
@@ -112,6 +177,7 @@ async function main() {
         provider,
         model,
         preciseTiming,
+        denoise,
         translateTo,
         lookaheadSeconds: 120,
         concurrency: 3,
@@ -119,14 +185,14 @@ async function main() {
       if (autoEnable) options.autoEnableURLs = [autoEnable];
       await chrome.storage.local.set({options: JSON.stringify(options), aiSubtitlesApiKey: apiKey});
       await chrome.runtime.sendMessage({type: 'LOAD_OPTIONS', time: Date.now()});
-    }, {apiKey, provider, model: args.model || '', translateTo: args.translate || '', preciseTiming: args.precise !== 'off', autoEnable: args.page ? `http://localhost:${port}/site/` : ''});
+    }, {apiKey, provider, model: args.model || '', translateTo: args.translate || '', preciseTiming: args.precise !== 'off', denoise: args.denoise !== 'off', autoEnable: args.page ? `http://localhost:${port}/site/` : ''});
     await setup.close();
 
     const page = await context.newPage();
     const consoleLines = [];
     page.on('console', (m) => {
       const text = m.text();
-      if (/AI subtitles|error|Error/.test(text)) consoleLines.push(`[${m.type()}] ${text}`);
+      if (/AI subtitles|error|Error/.test(text)) consoleLines.push(`[${m.type()}] ${text}`.slice(0, 600));
     });
     page.on('pageerror', (e) => consoleLines.push(`[pageerror] ${e.message}`));
 
@@ -191,7 +257,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 100));
     }
 
-    await page.screenshot({path: path.join(here, `screenshot-${variant}.png`)});
+    await page.screenshot({path: path.join(here, `screenshot-${variant}${args.tag ? '-' + args.tag : ''}.png`)});
     report(finalCues.map((c) => ({...c, ...seen.get(c.x)})), shownSamples, consoleLines, {seekTo, seekAt, startGateMs});
   } finally {
     await context.close();
@@ -217,7 +283,9 @@ function report(cues, shownSamples, consoleLines, {seekTo, seekAt, startGateMs})
     // What was actually on screen in the middle of the utterance.
     const during = shownSamples.filter((s) => s.t >= u.start + 0.2 && s.t <= u.end - 0.2);
     const coverage = during.length ? during.filter((s) => s.shown).length / during.length : 0;
-    rows.push({u, text, err: errorRate(u.text, text, u.lang), lead, startErr, onScreen: coverage});
+    const recall = recallOf(u, text, args.translate);
+    rows.push({u, text, err: errorRate(u.text, text, u.lang), recall, lead, startErr, onScreen: coverage,
+      untranslated: Boolean(args.translate && u.lang === 'ja' && CJK_RE.test(text))});
   }
 
   const music = groundTruth.music || [];
@@ -227,12 +295,42 @@ function report(cues, shownSamples, consoleLines, {seekTo, seekAt, startGateMs})
   for (const r of rows) {
     console.log(`${r.u.start.toFixed(1).padStart(6)}s ${r.u.lang} err=${(r.err * 100).toFixed(0).padStart(3)}% ` +
       `lead=${Number.isNaN(r.lead) ? '  n/a' : r.lead.toFixed(1).padStart(5)}s startErr=${Number.isNaN(r.startErr) ? ' n/a' : r.startErr.toFixed(2)}s ` +
+      `recall=${Number.isNaN(r.recall) ? 'n/a' : (r.recall * 100).toFixed(0).padStart(3) + '%'} ` +
       `onScreen=${(r.onScreen * 100).toFixed(0).padStart(3)}% | ${r.text.slice(0, 60)}`);
   }
   const ja = rows.filter((r) => r.u.lang === 'ja');
   const en = rows.filter((r) => r.u.lang === 'en');
+  // "x/n": lines whose recall is at least RECALLED_AT; mean: average recall (lines with no subtitle count as 0).
+  const recallStats = (rs) => {
+    const scored = rs.filter((r) => !Number.isNaN(r.recall));
+    return {
+      recalled: `${scored.filter((r) => r.recall >= RECALLED_AT).length}/${scored.length}`,
+      mean: Number((scored.reduce((a, r) => a + r.recall, 0) / (scored.length || 1)).toFixed(3)),
+    };
+  };
+  // A stretch sent again gave new lines when the model said something and it was not already in the transcript.
+  const gaveNewLines = (l) => !l.includes('not added') && !/alone the model said: ""/.test(l);
+  // "[AI subtitles] denoised 15.5 s of audio in 380 ms": one line per look-ahead chunk.
+  const denoiseMs = consoleLines.map((l) => /denoised [\d.]+ s of audio in (\d+) ms/.exec(l)).filter(Boolean).map((m) => Number(m[1]));
   const summary = {
     variant,
+    translateTo: args.translate || '',
+    denoise: args.denoise !== 'off',
+    denoisedChunks: denoiseMs.length,
+    denoiseMsMedian: median(denoiseMs),
+    denoiseMsMax: denoiseMs.length ? Math.max(...denoiseMs) : NaN,
+    denoiserFailed: consoleLines.some((l) => l.includes('denoiser switched off')),
+    recall: {ja: recallStats(ja), en: recallStats(en), all: recallStats(rows)},
+    jaLeftUntranslated: args.translate ? ja.filter((r) => r.untranslated).length : undefined,
+    promptEchoDrops: consoleLines.filter((l) => l.includes('repeats the previous chunk')).length,
+    leftOutRequests: consoleLines.filter((l) => l.includes('heard by the timing model')).length,
+    leftOutAdded: consoleLines.filter((l) => l.includes('heard by the timing model') && !l.includes('not added')).length,
+    // Speech neither model put words on, sent again on its own: anywhere in clean audio, next to a chunk cut otherwise.
+    unwrittenRequests: consoleLines.filter((l) => l.includes('neither model put words on')).length,
+    unwrittenAdded: consoleLines.filter((l) => l.includes('neither model put words on') && gaveNewLines(l)).length,
+    seamRequests: consoleLines.filter((l) => l.includes('at a chunk cut has speech')).length,
+    seamAdded: consoleLines.filter((l) => l.includes('at a chunk cut has speech') && gaveNewLines(l)).length,
+    chunksSent: consoleLines.filter((l) => l.includes('model said:') && !l.includes('alone the model said')).length,
     startGateMs,
     utterances: rows.length,
     covered: rows.filter((r) => r.text).length,
@@ -249,8 +347,8 @@ function report(cues, shownSamples, consoleLines, {seekTo, seekAt, startGateMs})
   };
   console.log('\nsummary', JSON.stringify(summary, null, 2));
   if (musicCues.length) console.log('music cues:', musicCues.map((c) => c.x));
-  if (consoleLines.length) console.log('\nconsole:\n' + consoleLines.slice(0, 40).join('\n'));
-  fs.writeFileSync(path.join(here, `result-${variant}${args.tag ? '-' + args.tag : ''}.json`), JSON.stringify({summary, rows, cues}, null, 2));
+  if (consoleLines.length) console.log('\nconsole:\n' + consoleLines.slice(0, 80).join('\n'));
+  fs.writeFileSync(path.join(here, `result-${variant}${args.tag ? '-' + args.tag : ''}.json`), JSON.stringify({summary, rows, cues, console: consoleLines}, null, 2));
 }
 
 main().catch((e) => {

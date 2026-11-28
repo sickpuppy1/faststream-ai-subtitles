@@ -4,10 +4,16 @@ import {SubtitleTrack} from '../SubtitleTrack.mjs';
 import {AlertPolyfill} from '../utils/AlertPolyfill.mjs';
 import {Utils} from '../utils/Utils.mjs';
 import {TARGET_SAMPLE_RATE} from './AudioDecoder.mjs';
-import {detectSpeech, findCutPoint} from './AudioChunker.mjs';
-import {buildCuesFromAlignedText, buildCuesFromSegments, buildCuesFromText, finalizeCues, isCJK, isPromptEcho, mergeSeam, snapCuesToSpeech, wrapText} from './CueBuilder.mjs';
+import {computeFrameEnergies, detectSpeech, findCutPoint, hasAudibleSound, isCleanAudio} from './AudioChunker.mjs';
+import {buildCuesFromAlignedText, buildCuesFromSegments, buildCuesFromText, finalizeCues, findUncoveredSpeech, findUnheardSpans, isAlreadyInLanguage, isCJK, isPromptEcho, mergeSeam, snapCuesToSpeech, textOverlap, withoutSpans, wrapText} from './CueBuilder.mjs';
+import {dropBackgroundVoices, loudStretches} from './BackgroundVoices.mjs';
+import {DenoiseClient} from './denoise/DenoiseClient.mjs';
+import {mixForModel} from './denoise/SpeechDenoiser.mjs';
+import {limitPeak} from './restore/AudioRestorer.mjs';
+import {RestoreClient} from './restore/RestoreClient.mjs';
 import {FragmentAudioSource} from './FragmentAudioSource.mjs';
 import {LiveAudioTap} from './LiveAudioTap.mjs';
+import {SEAM_EDGE_SEC, findSeamGaps, repeatsNeighbour, writtenBeyondTiming} from './SeamGuard.mjs';
 import {TranscriptCache} from './TranscriptCache.mjs';
 import {LANGUAGE_NAME_TO_CODE, ProviderError, TranscriptionProvider} from './TranscriptionProvider.mjs';
 import {encodeWav} from './WavEncoder.mjs';
@@ -18,7 +24,6 @@ const FIRST_CHUNK = {minSec: 2, targetSec: 3.5, maxSec: 6};
 const NEXT_CHUNK = {minSec: 3, targetSec: 8, maxSec: 15};
 // Start this far before the playhead after a seek so the first word isn't cut.
 const SEEK_BACKOFF_SEC = 1.0;
-const MIN_SPEECH_SEC = 0.3;
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 3000;
 // When the fragment path can't produce audio this many times in a row, fall back to live capture.
@@ -31,10 +36,24 @@ const LIVE_MIN_DISPLAY_SEC = 2.5;
 const START_GATE_MAX_MS = 2500;
 // Text-only models get timing from a second, timestamped model (see buildCuesFromAlignedText).
 const TIMING_MODEL = 'whisper-1';
+// Part of the cache key. Bump when a change would give different results for the same audio
+// (gate, chunking, filters, translation), so results saved by older code are ignored instead of replayed.
+// 3: translated chunks saved by v2 can hold re-translated context lines instead of the chunk's own lines.
+// 4: look-ahead chunks are cut on a denoised copy and the model hears a half-denoised blend (see README, "Faint and noisy speech").
+// 5: clean audio skips the denoiser; speech that neither model put words on is sent again on its own.
+// 6: the same next to a chunk cut in audio with a background (see SeamGuard.mjs and README, "Chunk seams");
+//    clipped chunks and chunks full of codec holes are repaired for the main model (see README, "Damaged audio").
+//    With the "hide quieter background voices" option on, lines of a quieter voice behind the main one are
+//    left out (README, "Other voices"); the cache key then also gets 'bgv'.
+const PIPELINE_VERSION = 6;
 // Providers that serve TIMING_MODEL next to a text-only model (checked live 2026-11-15 for experientiallabs)
 const PRECISE_TIMING_PROVIDERS = new Set(['openai', 'experientiallabs']);
 // For the chunk at the playhead, don't hold the line back more than this waiting for timing.
 const URGENT_TIMING_WAIT_MS = 150;
+// Left-out speech (see transcribeLeftOut): at most this many extra requests per chunk, and a result
+// whose trigrams are at least this share already in the transcript is a duplicate, not added.
+const MAX_LEFT_OUT_PER_CHUNK = 2;
+const LEFT_OUT_DUPLICATE_SHARE = 0.5;
 
 const CODE_TO_LANGUAGE_NAME = Object.fromEntries(
     Object.entries(LANGUAGE_NAME_TO_CODE).map(([name, code]) => [code, name[0].toUpperCase() + name.slice(1)]),
@@ -60,6 +79,8 @@ export class TranscriptionEngine extends EventEmitter {
     this.client = client;
     this.settings = {};
     this.cache = new TranscriptCache();
+    this.denoiser = new DenoiseClient();
+    this.restorer = new RestoreClient();
     this.enabled = false;
     this.resumeOnNextSource = false;
     this.client.on('tick', () => this.schedulePump());
@@ -125,7 +146,18 @@ export class TranscriptionEngine extends EventEmitter {
 
   get settingsKey() {
     const s = this.settings;
-    return [s.provider || 'openai', s.model || '', s.language || '', s.translateTo || ''].join('|');
+    return [s.provider || 'openai', s.model || '', s.language || '', s.translateTo || '', 'p' + PIPELINE_VERSION, ...(this.denoiseOn ? [] : ['raw']),
+      ...(this.hideBackgroundVoicesOn ? ['bgv'] : [])].join('|');
+  }
+
+  /** The "hide quieter background voices" option (BackgroundVoices.mjs); off unless switched on. */
+  get hideBackgroundVoicesOn() {
+    return this.settings.hideBackgroundVoices === true;
+  }
+
+  /** The "clean up noisy audio" option; on unless switched off. */
+  get denoiseOn() {
+    return this.settings.denoise !== false;
   }
 
   get mediaKey() {
@@ -170,6 +202,7 @@ export class TranscriptionEngine extends EventEmitter {
     if (FragmentAudioSource.isSupported(this.client)) {
       this.mode = 'fragments';
       this.source = new FragmentAudioSource(this.client);
+      if (this.denoiseOn) this.denoiser.warmUp();
     } else {
       await this.startLive();
     }
@@ -413,11 +446,24 @@ export class TranscriptionEngine extends EventEmitter {
     if (result.status !== 'ok') return null; // still downloading; FRAGMENT_UPDATE will wake us
     this.unavailableCount = 0;
 
+    // Chunks ahead of the playhead get a denoised copy: under music or noise, pauses only show up in it.
+    // Clean audio shows its pauses as it is and skips the denoiser. The chunk at the playhead goes out
+    // as it is, so its line isn't held back (null = no copy, use raw).
+    const cleanAudio = isCleanAudio(result.pcm, TARGET_SAMPLE_RATE);
+    // Damaged audio (flat-topped by clipping, or full of holes left by a very-low-bitrate codec) is repaired
+    // for the main model, under the same rule and switch (null = nothing to repair, the usual case).
+    const ahead = policy === NEXT_CHUNK && this.denoiseOn;
+    const [clean, restored] = await Promise.all([
+      ahead && !cleanAudio ? this.denoiser.clean(result.pcm) : null,
+      ahead ? this.restorer.restore(result.pcm, TARGET_SAMPLE_RATE) : null,
+    ]);
+    if (!this.enabled) return null;
+
     const available = result.end - result.start;
     const isFinal = readEnd >= duration - 0.05 || readEnd === nextStart;
     let cut = available;
     if (!(isFinal && available <= policy.maxSec)) {
-      cut = findCutPoint(result.pcm, TARGET_SAMPLE_RATE, {...policy, isFinal});
+      cut = findCutPoint(clean || result.pcm, TARGET_SAMPLE_RATE, {...policy, isFinal});
     }
     cut = Math.max(0.05, Math.min(cut, available));
 
@@ -428,11 +474,21 @@ export class TranscriptionEngine extends EventEmitter {
       audioStart: result.start,
       state: 'pending',
       pcm: result.pcm.subarray(0, Math.round(cut * TARGET_SAMPLE_RATE)),
+      clean: clean ? clean.subarray(0, Math.round(cut * TARGET_SAMPLE_RATE)) : null,
+      restored: restored ? restored.subarray(0, Math.round(cut * TARGET_SAMPLE_RATE)) : null,
+      // Whether energy regions of this chunk are speech and nothing else (see findUncoveredSpeech).
+      // Not true of a denoised copy: other voices behind the speaker stay in it.
+      speechRegionsReliable: cleanAudio,
+      // Whether the chunk starts / ends at a cut between chunks, where a line can be split (see SeamGuard).
+      seamBefore: this.spans.some((s) => Math.abs(s.end - t) < 0.01),
+      seamAfter: result.start + cut < duration - 0.05,
     };
     const key = span.start.toFixed(1);
     if ((this.failures.get(key) || 0) >= MAX_ATTEMPTS) {
       span.state = 'failed';
       span.pcm = null;
+      span.clean = null;
+      span.restored = null;
     }
     this.insertSpan(span);
     return span.state === 'pending' ? span : this.planNext();
@@ -455,7 +511,10 @@ export class TranscriptionEngine extends EventEmitter {
   }
 
   promptFor(start) {
-    // Previous chunk's text keeps names and spelling consistent across chunks.
+    // Previous chunk's text keeps names and spelling consistent across chunks. Whisper models only: with
+    // gpt-4o-mini-transcribe it made a mixed-language chunk lose one language far more often
+    // (15 vs 4 of 380 lines in testing) and was echoed back as speech on music.
+    if (!this.provider.supportsTimestamps) return '';
     const prev = this.spans.find((s) => s.state === 'done' && Math.abs(s.end - start) < 0.1 && s.text);
     return prev ? prev.text : '';
   }
@@ -463,13 +522,24 @@ export class TranscriptionEngine extends EventEmitter {
   async process(span) {
     const pcm = span.pcm;
     span.pcm = null;
+    // Denoised copy (look-ahead chunks only).
+    const clean = span.clean || null;
+    span.clean = null;
+    // Repaired copy for the main model (look-ahead chunks with clipping or codec holes only).
+    const restored = span.restored || null;
+    span.restored = null;
     const pcmDuration = pcm.length / TARGET_SAMPLE_RATE;
+    // Regions are only used for timing. The skip check is looser so whispers under music still get sent.
     const regions = detectSpeech(pcm, TARGET_SAMPLE_RATE);
-    const speech = regions.reduce((sum, r) => sum + r.end - r.start, 0);
-    if (speech < MIN_SPEECH_SEC) {
+    // Pauses as the denoised copy shows them, for lines that get their place from pauses alone (text-only
+    // timing, left-out speech): under music the raw energy has none. Lines timed by a model still snap to
+    // the raw-energy edges, which were a little more exact on clean audio (start error 0.13 vs 0.14 s).
+    const pauses = clean ? detectSpeech(clean, TARGET_SAMPLE_RATE) : regions;
+    if (!hasAudibleSound(pcm, TARGET_SAMPLE_RATE)) {
+      // Not cached: re-checking is free (local decode), and a cached skip would outlive a gate fix.
       span.state = 'done';
       span.text = '';
-      this.saveSpan(span, []);
+      console.debug(`[AI subtitles] ${span.start.toFixed(1)}-${span.end.toFixed(1)} s skipped: near-silence, loudest frame ${loudestDb(pcm).toFixed(0)} dBFS`);
       return;
     }
 
@@ -477,6 +547,13 @@ export class TranscriptionEngine extends EventEmitter {
     span.controller = controller;
     try {
       const wav = encodeWav(pcm, TARGET_SAMPLE_RATE);
+      // The main model hears half denoised, half original (fully denoised audio made it worse); whisper-1 gained
+      // nothing from the blend in testing, so the timing request keeps the original.
+      // A repaired copy (restore/) takes the place of the original in what the main model hears.
+      // Rebuilt peaks stand above the old rail, so the copy is turned down to fit a WAV file (limitPeak).
+      const base = restored || pcm;
+      const blended = clean ? mixForModel(base, clean) : base;
+      const heard = restored ? limitPeak(blended) : blended;
       const language = this.settings.language || '';
       const timingPromise = this.timingProvider ?
         this.timingProvider.transcribe(wav, {language, signal: controller.signal}).catch((e) => {
@@ -485,32 +562,64 @@ export class TranscriptionEngine extends EventEmitter {
         }) :
         Promise.resolve(null);
       const prompt = this.promptFor(span.start);
-      let result = await this.provider.transcribe(wav, {
+      let result = await this.provider.transcribe(heard === pcm ? wav : encodeWav(heard, TARGET_SAMPLE_RATE), {
         language,
         prompt,
         signal: controller.signal,
       });
       if (span.cancelled || !this.enabled) return;
+      console.debug(`[AI subtitles] ${span.start.toFixed(1)}-${span.end.toFixed(1)} s, loudest frame ${loudestDb(pcm).toFixed(0)} dBFS, model said: ${JSON.stringify(result.text)}`);
       if (isPromptEcho(result.text, prompt)) {
         console.warn('[AI subtitles] dropped a transcript that repeats the previous chunk', result.text);
         result = {...result, text: '', segments: null};
       }
 
       const rate = span.rate || 1;
-      const speechRegions = regions.map((r) => ({start: span.audioStart + r.start * rate, end: span.audioStart + r.end * rate}));
+      const toAbsolute = (rs) => rs.map((r) => ({start: span.audioStart + r.start * rate, end: span.audioStart + r.end * rate}));
+      const speechRegions = toAbsolute(regions);
       // Model timing says which words go together; energy says exactly when speech starts and stops.
-      const shape = (raw) => finalizeCues(snapCuesToSpeech([...raw].sort((a, b) => a.start - b.start), speechRegions));
+      const shape = (raw, edges = speechRegions) => finalizeCues(snapCuesToSpeech([...raw].sort((a, b) => a.start - b.start), edges));
       const alignTo = (timing) => {
         if (!timing?.segments?.length) return null;
-        const aligned = buildCuesFromAlignedText(result.text, scaleSegments(timing.segments, rate), span.audioStart);
+        const aligned = buildCuesFromAlignedText(result.text, scaleSegments(timing.segments, rate), span.audioStart, {chunkDuration: pcmDuration * rate});
         return aligned ? shape(aligned) : null;
+      };
+      // A quieter voice talking behind the main one gets no lines (BackgroundVoices.mjs). Levels come from the
+      // denoised copy when there is one: under music the original shows no pauses between lines. Without
+      // a copy the check only runs on clean audio (not on a noisy chunk at the playhead, with the denoiser
+      // off, or in live capture). Only for lines a model timed; lines spread over the speech regions sit
+      // at guessed times.
+      // Off unless the user turned on "hide quieter background voices": it can also hide a real soft line.
+      const mainVoice = (list) => {
+        if (!this.hideBackgroundVoicesOn || (!clean && !span.speechRegionsReliable)) return list;
+        const levels = computeFrameEnergies(clean || pcm, TARGET_SAMPLE_RATE);
+        const kept = dropBackgroundVoices(list, levels, {chunkStart: span.audioStart, rate});
+        if (kept.length < list.length) console.debug(`[AI subtitles] ${span.start.toFixed(1)}-${span.end.toFixed(1)} s: left out ${list.length - kept.length} line(s) of a quieter voice behind the main one`);
+        return kept;
+      };
+      // Stretches (seconds from the chunk start) whose speech was added as left-out; filled by transcribeLeftOut.
+      const leftOutSpans = [];
+      // `holdsBack`: the call is awaited before the chunk's lines are shown. The seam check adds a request, so a
+      // chunk at the playhead does without it then.
+      const leftOut = (timing, holdsBack = false) => (timing?.segments?.length ?
+        this.transcribeLeftOut(heard, pauses, result.text, timing.segments, span, controller.signal, clean, leftOutSpans,
+            !(holdsBack && span.start <= this.client.currentTime + 2)) :
+        Promise.resolve([]));
+      // Text-only timing spreads the lines over the speech regions. Left-out stretches are other words:
+      // a line placed there pushed the left-out lines aside and left its own speech without a subtitle.
+      const spread = () => {
+        const own = withoutSpans(pauses, leftOutSpans);
+        return shape(buildCuesFromText(result.text || '', scaleRegions(own.length ? own : pauses, rate), span.audioStart, pcmDuration * rate), toAbsolute(pauses));
       };
 
       let cues = null;
       let lateTiming = null;
       let timingLanguage = '';
+      let extra = [];
+      let timed = false;
       if (result.segments && result.segments.length) {
         cues = shape(buildCuesFromSegments(scaleSegments(result.segments, rate), span.audioStart));
+        timed = true;
       } else if (this.timingProvider && result.text) {
         // Far-ahead chunks wait for precise timing. The one at the playhead is shown
         // right away with estimated timing and re-timed when whisper answers.
@@ -522,26 +631,42 @@ export class TranscriptionEngine extends EventEmitter {
         if (timing === 'late') lateTiming = timingPromise;
         else {
           cues = alignTo(timing);
+          timed = Boolean(cues);
           timingLanguage = timing?.language || '';
+          extra = await leftOut(timing, true);
+          if (span.cancelled || !this.enabled) return;
         }
       }
-      if (!cues) {
-        cues = shape(buildCuesFromText(result.text || '', scaleRegions(regions, rate), span.audioStart, pcmDuration * rate));
-      }
+      if (!cues) cues = spread();
+      if (extra.length) cues = shape([...cues, ...extra]);
+      if (timed) cues = mainVoice(cues);
       span.text = result.text || '';
 
-      if (this.settings.translateTo && cues.length) {
+      const translating = Boolean(this.settings.translateTo);
+      if (translating && cues.length) {
         // Some models (gpt-4o-mini-transcribe) return no language; fall back to whisper's, then the setting.
         cues = await this.translateCues(cues, result.language || timingLanguage || language, controller.signal);
         if (span.cancelled || !this.enabled) return;
-        lateTiming = null; // translated lines no longer map 1:1 onto the transcript
       }
 
       span.state = 'done';
       this.commit(span, cues);
-      lateTiming?.then((timing) => {
-        const retimed = alignTo(timing);
-        if (retimed && !span.cancelled && this.enabled) this.replaceSpanCues(span, retimed);
+      lateTiming?.then(async (timing) => {
+        const lateExtra = await leftOut(timing);
+        if (span.cancelled || !this.enabled) return;
+        if (!translating) {
+          const retimed = alignTo(timing);
+          if (retimed || lateExtra.length) {
+            const all = shape([...(retimed || spread()), ...lateExtra]);
+            this.replaceSpanCues(span, retimed ? mainVoice(all) : all);
+          }
+        } else if (lateExtra.length) {
+          // Translated lines no longer map 1:1 onto the transcript, so only the left-out speech is added.
+          const translated = await this.translateCues(shape(lateExtra), '', controller.signal);
+          if (!span.cancelled && this.enabled) this.replaceSpanCues(span, shape([...cues, ...translated]));
+        }
+      }).catch((e) => {
+        if (e.name !== 'AbortError') console.warn('[AI subtitles] late timing failed', e);
       });
     } catch (e) {
       if (span.cancelled || e.name === 'AbortError') {
@@ -567,22 +692,89 @@ export class TranscriptionEngine extends EventEmitter {
     }
   }
 
-  async translateCues(cues, language, signal) {
-    // Already in the target language (e.g. an English line in a Japanese video): translating would only paraphrase it.
-    if (language && CODE_TO_LANGUAGE_NAME[language]?.toLowerCase() === String(this.settings.translateTo).toLowerCase()) {
-      return cues;
+  /**
+   * Transcribes, each on its own, stretches that the timing model heard but the transcript left out.
+   * A chunk that mixes languages can come back with only one of them (gpt-4o-mini-transcribe wrote just
+   * the English of an English-Japanese-English chunk); sent alone, the Japanese stretch comes back whole.
+   * In clean audio (span.speechRegionsReliable), speech that the timing model put no words on either is
+   * sent the same way (both models skipped the Japanese opening a mostly English chunk). Not under a
+   * background: with other voices behind the speaker this added their words (corpus error 5.2% -> 14.5%).
+   * Under a background the same is done only next to a chunk cut and only when the denoised copy came out
+   * clean (findSeamGaps, switched off with `seams` = false): a cut inside a line leaves a piece that both
+   * models skip. What comes back there is also compared with the neighbouring chunk's text (repeatsNeighbour).
+   * `clean` is the denoised copy of `pcm` when there is one; speech edges are read from it.
+   * Each stretch that gave new lines is also pushed onto `added` ({start, end}, seconds from the chunk start).
+   * @return {Promise<Array<{start: number, end: number, text: string}>>} cues, absolute times
+   */
+  async transcribeLeftOut(pcm, regions, text, segments, span, signal, clean = null, added = [], seams = true) {
+    const rate = span.rate || 1;
+    const cues = [];
+    const unheard = findUnheardSpans(text, segments, regions);
+    const atSeams = !span.speechRegionsReliable && clean && seams ?
+      findSeamGaps(segments, regions, clean, TARGET_SAMPLE_RATE, {atStart: span.seamBefore, atEnd: span.seamAfter})
+          .filter((g) => !writtenBeyondTiming(text, segments, g.start <= SEAM_EDGE_SEC))
+          .map((g) => ({...g, uncovered: true, seam: true})) : [];
+    let uncovered = atSeams;
+    if (span.speechRegionsReliable) {
+      let found = findUncoveredSpeech(segments, regions);
+      // Option "hide quieter background voices": not when the stretch is much quieter than the speech that has
+      // words; that is a voice in the background, which both models left out (BackgroundVoices.loudStretches).
+      if (this.hideBackgroundVoicesOn) found = loudStretches(found, computeFrameEnergies(clean || pcm, TARGET_SAMPLE_RATE), segments);
+      uncovered = found.map((g) => ({...g, uncovered: true}));
     }
-    const lines = cues.map((c) => (isCJK(c.text) ? c.text.replace(/\n/g, '') : c.text.replace(/\n/g, ' ')));
+    for (const gap of [...unheard, ...uncovered].slice(0, MAX_LEFT_OUT_PER_CHUNK)) {
+      const from = Math.round(gap.start * TARGET_SAMPLE_RATE);
+      const slice = pcm.subarray(from, Math.round(gap.end * TARGET_SAMPLE_RATE));
+      if (slice.length < TARGET_SAMPLE_RATE / 2) continue;
+      const start = span.audioStart + gap.start * rate;
+      const duration = (slice.length / TARGET_SAMPLE_RATE) * rate;
+      let result;
+      try {
+        result = await this.provider.transcribe(encodeWav(slice, TARGET_SAMPLE_RATE), {language: this.settings.language || '', signal});
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        console.warn('[AI subtitles] transcribing a left-out stretch failed', e);
+        continue;
+      }
+      // Whisper may have only translated or respelled speech the transcript does have: don't add it twice.
+      // At a seam it can also be the end of a line that the chunk on the other side already has in full.
+      const neighbour = (isBefore) => (gap.seam && isBefore === gap.start <= SEAM_EDGE_SEC ?
+        this.spans.find((s) => s.state === 'done' && Math.abs((isBefore ? s.end - span.start : s.start - span.end)) < 0.01)?.text || '' : '');
+      const duplicate = Boolean(result.text) && (textOverlap(result.text, text) >= LEFT_OUT_DUPLICATE_SHARE ||
+        repeatsNeighbour(result.text, neighbour(true), true) || repeatsNeighbour(result.text, neighbour(false), false));
+      console.debug(`[AI subtitles] ${start.toFixed(1)}-${(start + duration).toFixed(1)} s ${gap.seam ? 'at a chunk cut ' : ''}${gap.uncovered ? 'has speech that neither model put words on' : 'heard by the timing model but not in the transcript'}; ` +
+        `alone the model said: ${JSON.stringify(result.text)}${duplicate ? ' (already in the transcript, not added)' : ''}`);
+      if (!result.text || duplicate) continue;
+      added.push({start: gap.start, end: gap.end});
+      const edges = clean ? clean.subarray(from, from + slice.length) : slice;
+      cues.push(...buildCuesFromText(result.text, scaleRegions(detectSpeech(edges, TARGET_SAMPLE_RATE), rate), start, duration));
+    }
+    return cues;
+  }
+
+  async translateCues(cues, language, signal) {
+    // Lines already in the target language (e.g. English lines in a Japanese video) are kept: translating
+    // would only paraphrase them. Decided per line, because one chunk can hold both languages.
+    const target = LANGUAGE_NAME_TO_CODE[String(this.settings.translateTo).toLowerCase()] || '';
+    const todo = cues.map((c, i) => i).filter((i) => !isAlreadyInLanguage(cues[i].text, language, target));
+    if (!todo.length) return cues;
+    const lines = todo.map((i) => (isCJK(cues[i].text) ? cues[i].text.replace(/\n/g, '') : cues[i].text.replace(/\n/g, ' ')));
+    // Only name the source language when every line sent is in its script (a Japanese line in a chunk labelled "en" isn't English).
+    const sameScript = lines.every((l) => isAlreadyInLanguage(l, language, language));
     try {
       const translated = await this.provider.translate(lines, {
         targetLanguage: this.settings.translateTo,
-        sourceLanguage: CODE_TO_LANGUAGE_NAME[language] || '',
+        sourceLanguage: sameScript ? CODE_TO_LANGUAGE_NAME[language] || '' : '',
         context: this.sourceLines.slice(-4),
         signal,
       });
       this.sourceLines.push(...lines);
       if (this.sourceLines.length > 20) this.sourceLines.splice(0, this.sourceLines.length - 20);
-      return cues.map((c, i) => ({...c, text: wrapText(translated[i] || lines[i])}));
+      const out = cues.slice();
+      todo.forEach((ci, k) => {
+        out[ci] = {...cues[ci], text: wrapText(translated[k] || lines[k])};
+      });
+      return out;
     } catch (e) {
       if (e.name === 'AbortError') throw e;
       // Untranslated subtitles beat no subtitles.
@@ -621,6 +813,8 @@ export class TranscriptionEngine extends EventEmitter {
     const old = new Set(span.cueObjects || []);
     track.cues = track.cues.filter((c) => !old.has(c));
     this.commit(span, cues);
+    // commit() only refreshes when it adds cues; removed-only still has to reach the renderer and graph.
+    if (old.size && !span.cueObjects.length) this.subtitlesManager.refreshTrack(track);
   }
 
   saveSpan(span, cues) {
@@ -649,6 +843,10 @@ function scaleSegments(segments, rate) {
     end: s.end * rate,
     words: (s.words || []).map((w) => ({...w, start: w.start * rate, end: w.end * rate})),
   }));
+}
+
+function loudestDb(pcm) {
+  return Math.max(-100, ...computeFrameEnergies(pcm, TARGET_SAMPLE_RATE, 20));
 }
 
 function scaleRegions(regions, rate) {

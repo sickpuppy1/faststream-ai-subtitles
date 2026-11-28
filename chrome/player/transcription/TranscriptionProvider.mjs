@@ -225,14 +225,16 @@ export class TranscriptionProvider {
     }
 
     const from = sourceLanguage ? ` from ${sourceLanguage}` : '';
+    const recent = context.slice(-TRANSLATE_CONTEXT_LINES);
+    // Context goes in the system message, away from the lines: when both were in the user JSON,
+    // gemini-2.5-flash-lite often translated the context lines instead (6 of 57 calls in testing).
     const system = `You translate video subtitle lines${from} into ${targetLanguage}. ` +
       `Reply with JSON {"t": [...]} containing exactly ${lines.length} translated strings, ` +
       'one per input line, in the same order. Natural, concise subtitle style. ' +
-      'No notes, no romanization.';
-    const user = JSON.stringify({
-      context: context.slice(-TRANSLATE_CONTEXT_LINES),
-      lines,
-    });
+      `No notes, no romanization. A line already in ${targetLanguage} is returned unchanged.` +
+      (recent.length ? ` For context only, the lines spoken just before were: ${JSON.stringify(recent)}. ` +
+        'Do not translate or repeat them.' : '');
+    const user = JSON.stringify(lines);
 
     let translated = await this.#translateOnce(system, user, signal);
     if (translated.length !== lines.length) {

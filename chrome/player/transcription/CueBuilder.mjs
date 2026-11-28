@@ -87,6 +87,23 @@ export function isCJK(text) {
   return cjk / chars.length > 0.3;
 }
 
+const CJK_LANGUAGES = new Set(['ja', 'zh', 'ko']);
+
+/**
+ * True when a line can be shown as is instead of translated: the chunk was detected as the
+ * target language and the line's script agrees (CJK line for ja/zh/ko, non-CJK otherwise).
+ * Detection is per chunk, so a mixed chunk gets one label; whisper-1 called a chunk of two
+ * English lines and one Japanese line "en", and that Japanese line must still be translated.
+ * @param {string} text cue text
+ * @param {string} chunkLanguage ISO 639-1 code detected for the chunk, '' when unknown
+ * @param {string} targetLanguage ISO 639-1 code of the translation target, '' when unknown
+ * @return {boolean}
+ */
+export function isAlreadyInLanguage(text, chunkLanguage, targetLanguage) {
+  if (!chunkLanguage || chunkLanguage !== targetLanguage) return false;
+  return isCJK(text) === CJK_LANGUAGES.has(targetLanguage);
+}
+
 /**
  * Detects a loop where one unit repeats at least 6 times in a row and covers
  * more than 60% of the text. CJK: unit is 1-6 characters. Otherwise: a word.
@@ -652,6 +669,16 @@ export function mergeSeam(existingCues, newCues, opts) {
   return (newCues ?? []).filter((cue) => !existing.some((e) => isSeamDuplicate(e, cue)));
 }
 
+// A piece counts as heard by the timing transcript when at least 1/PIECE_MIN_EXACT_SHARE_INV (a quarter)
+// of its characters matched exactly; spelling variants (美味しい/おいしい) still share more than that.
+const PIECE_MIN_EXACT_SHARE_INV = 4;
+const PIECE_MIN_RUN = 3;
+// A timed word of at least MIN_CHARS_FOR_CPS characters spoken faster than this (characters per second)
+// has a broken timestamp and gives no times. Fast speech is about 12 (Japanese) and 20 (English).
+const MAX_WORD_CPS_CJK = 20;
+const MAX_WORD_CPS = 40;
+const MIN_CHARS_FOR_CPS = 6;
+
 /** normalizeText plus katakana -> hiragana, so two models' spelling choices still align. */
 function alignKey(t) {
   return normalizeText(t).replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
@@ -663,13 +690,18 @@ function alignKey(t) {
  */
 function timedReferenceChars(segments) {
   const out = [];
+  let unit = 0;
   for (const seg of segments) {
     const words = validWords(seg);
     const units = words.length ? words : (Number.isFinite(seg.start) && Number.isFinite(seg.end) ? [{word: segmentText(seg), start: seg.start, end: seg.end}] : []);
     for (const w of units) {
       const chars = Array.from(alignKey(w.word));
       const step = chars.length ? (w.end - w.start) / chars.length : 0;
-      chars.forEach((c, i) => out.push({c, start: w.start + i * step, end: w.start + (i + 1) * step}));
+      // whisper-1 once timed a whole Japanese sentence as one 0.5 s word at the chunk end (35 chars/s).
+      const maxCps = isCJK(w.word) ? MAX_WORD_CPS_CJK : MAX_WORD_CPS;
+      const implausible = chars.length >= MIN_CHARS_FOR_CPS && chars.length > maxCps * (w.end - w.start);
+      chars.forEach((c, i) => out.push({c, start: w.start + i * step, end: w.start + (i + 1) * step, unit, implausible}));
+      unit++;
     }
   }
   return out;
@@ -718,7 +750,8 @@ function alignIndices(hyp, ref) {
  * @param {string} text untimed transcript (the text that is shown)
  * @param {Array<object>} timedSegments segments with start/end and optional words, relative to chunk start
  * @param {number} chunkStart absolute chunk start, in seconds
- * @param {object} [opts]
+ * @param {object} [opts] CueDefaults overrides, plus `chunkDuration` (seconds): where pieces the
+ *   timing transcript didn't hear may extend to at the end of the chunk (default: its last word)
  * @return {Array<{start: number, end: number, text: string}>|null} null when alignment isn't usable
  */
 export function buildCuesFromAlignedText(text, timedSegments, chunkStart, opts) {
@@ -741,31 +774,218 @@ export function buildCuesFromAlignedText(text, timedSegments, chunkStart, opts) 
   if (matched < hyp.length * 0.4) return null;
 
   const base = Number.isFinite(chunkStart) ? chunkStart : 0;
+  // Only runs of PIECE_MIN_RUN exact matches in a row give times. When whisper wrote a mixed chunk's
+  // Japanese line in English or romaji, the letters of the neighbouring English line also match single
+  // letters scattered through it at no extra cost, which would stretch that line over the Japanese one.
+  const solid = new Uint8Array(hyp.length);
+  for (let i = 0; i < hyp.length;) {
+    let j = i;
+    while (j < hyp.length && map[j] >= 0 && hyp[j] === ref[map[j]].c && !ref[map[j]].implausible &&
+      (j === i || map[j] === map[j - 1] + 1)) j++;
+    if (j - i >= PIECE_MIN_RUN) solid.fill(1, i, j);
+    i = Math.max(j, i + 1);
+  }
   const timed = [];
   let k = 0;
   for (let p = 0; p < pieces.length; p++) {
     const idx = [];
     for (let c = 0; c < pieceKeys[p].length; c++, k++) {
-      if (map[k] >= 0) idx.push(map[k]);
+      if (solid[k]) idx.push(map[k]);
     }
-    timed.push(idx.length ? {start: ref[Math.min(...idx)].start, end: ref[Math.max(...idx)].end} : null);
+    // A piece the timing transcript didn't hear (written in another language or left out) has almost no such runs.
+    const heard = idx.length && idx.length * PIECE_MIN_EXACT_SHARE_INV >= pieceKeys[p].length;
+    timed.push(heard ? {start: ref[Math.min(...idx)].start, end: ref[Math.max(...idx)].end} : null);
   }
-  // Pieces that aligned to nothing sit between their neighbours rather than being dropped.
+  // Pieces that aligned to nothing aren't dropped: each run of them shares, by character count, the time
+  // between its heard neighbours (or the chunk end), instead of being squeezed after the last heard word.
   const lastRefEnd = ref[ref.length - 1].end;
+  const chunkEnd = Math.max(lastRefEnd, Number.isFinite(o.chunkDuration) ? o.chunkDuration : 0);
   const cues = [];
   let prevEnd = 0;
   for (let p = 0; p < pieces.length; p++) {
-    let t = timed[p];
-    if (!t) {
-      const next = timed.slice(p + 1).find(Boolean);
-      t = {start: prevEnd, end: next ? next.start : lastRefEnd};
+    if (!timed[p]) {
+      let q = p;
+      while (q < pieces.length && !timed[q]) q++;
+      const from = prevEnd;
+      const to = Math.max(from, q < pieces.length ? timed[q].start : chunkEnd);
+      const weights = pieceKeys.slice(p, q).map((key) => Math.max(1, key.length));
+      const total = weights.reduce((a, b) => a + b, 0);
+      let acc = 0;
+      for (let r = p; r < q; r++) {
+        const s0 = from + ((to - from) * acc) / total;
+        acc += weights[r - p];
+        timed[r] = {start: s0, end: from + ((to - from) * acc) / total};
+      }
     }
+    const t = timed[p];
     const start = Math.max(prevEnd, t.start);
     const end = Math.max(start + 0.2, t.end);
     prevEnd = end;
     cues.push({start: base + start, end: base + end, text: wrapText(pieces[p], o)});
   }
   return cues;
+}
+
+// Left-out rule: a run of consecutive timed words, each with under half of its characters matched
+// exactly in the text, is speech the text left out when it lasts at least UNHEARD_MIN_SEC and has
+// at least UNHEARD_MIN_CHARS characters. Shorter runs are usually spelling differences, not missing speech.
+const UNHEARD_MIN_SEC = 1.0;
+const UNHEARD_MIN_CHARS = 8;
+// Each stretch is widened to the pauses around it (word times of a translated stretch run short),
+// by at most this much per side, so speech that is already in the text isn't included again.
+const UNHEARD_MAX_WIDEN_SEC = 1.0;
+const UNHEARD_EDGE_PAD_SEC = 0.1;
+
+/**
+ * Finds stretches that a timed transcript (e.g. whisper-1 words) has but the untimed text left out.
+ * Seen with gpt-4o-mini-transcribe on English, Japanese, English: it wrote only the two English
+ * lines, while whisper-1 heard the Japanese (and wrote it in English).
+ * @param {string} text untimed transcript
+ * @param {Array<object>} timedSegments segments with words, relative to chunk start
+ * @param {Array<{start: number, end: number}>} [speechRegions] relative to chunk start, used to widen each stretch to its pauses
+ * @param {object} [opts]
+ * @return {Array<{start: number, end: number}>} relative to chunk start, in order
+ */
+export function findUnheardSpans(text, timedSegments, speechRegions, opts) {
+  const o = resolve(opts);
+  const ref = timedReferenceChars(filterSegments(timedSegments, o));
+  if (!ref.length) return [];
+  const hyp = Array.from(alignKey(normalizeSpaces(text)));
+  const matched = new Uint8Array(ref.length);
+  if (hyp.length) {
+    const map = alignIndices(hyp, ref.map((r) => r.c));
+    for (let i = 0; i < hyp.length; i++) {
+      if (map[i] >= 0 && hyp[i] === ref[map[i]].c) matched[map[i]] = 1;
+    }
+  }
+  // Per timed word: its time and whether under half of its characters were matched.
+  const units = [];
+  ref.forEach((r, j) => {
+    const u = units[units.length - 1];
+    if (u && u.unit === r.unit) {
+      u.end = r.end;
+      u.chars++;
+      u.matched += matched[j];
+    } else {
+      units.push({unit: r.unit, start: r.start, end: r.end, chars: 1, matched: matched[j]});
+    }
+  });
+  const spans = [];
+  let run = null;
+  for (const u of units) {
+    if (u.matched * 2 < u.chars) {
+      if (run) {
+        run.end = u.end;
+        run.chars += u.chars;
+      } else {
+        run = {start: u.start, end: u.end, chars: u.chars};
+      }
+    } else {
+      run = null;
+    }
+    if (run && !spans.includes(run)) spans.push(run);
+  }
+  return spans
+      .filter((r) => r.end - r.start >= UNHEARD_MIN_SEC && r.chars >= UNHEARD_MIN_CHARS)
+      .map((r) => {
+        let start = r.start;
+        let end = r.end;
+        for (const sr of speechRegions ?? []) {
+          if (!(sr.end > r.start && sr.start < r.end)) continue;
+          if (sr.start < start && r.start - sr.start <= UNHEARD_MAX_WIDEN_SEC) start = sr.start;
+          if (sr.end > end && sr.end - r.end <= UNHEARD_MAX_WIDEN_SEC) end = sr.end;
+        }
+        return {start: Math.max(0, start - UNHEARD_EDGE_PAD_SEC), end: end + UNHEARD_EDGE_PAD_SEC};
+      });
+}
+
+/**
+ * Share of the character trigrams of `text` (after normalizeText) that also occur in `other`.
+ * Texts shorter than 3 characters are compared whole.
+ * @param {string} text
+ * @param {string} other
+ * @return {number} 0..1
+ */
+export function textOverlap(text, other) {
+  const a = Array.from(alignKey(text));
+  const b = alignKey(other);
+  if (!a.length) return 1;
+  if (a.length < 3) return b.includes(a.join('')) ? 1 : 0;
+  const grams = new Set();
+  const bc = Array.from(b);
+  for (let i = 0; i + 3 <= bc.length; i++) grams.add(bc.slice(i, i + 3).join(''));
+  let hit = 0;
+  for (let i = 0; i + 3 <= a.length; i++) hit += grams.has(a.slice(i, i + 3).join('')) ? 1 : 0;
+  return hit / (a.length - 2);
+}
+
+/**
+ * Speech regions with some stretches cut out. For text-only timing when part of the chunk turned
+ * out to hold speech the text left out (transcribed separately, see findUnheardSpans): the text
+ * wasn't spoken there, so its lines must not be spread over it.
+ * @param {Array<{start: number, end: number}>} regions
+ * @param {Array<{start: number, end: number}>} spans stretches to remove, same time base
+ * @return {Array<{start: number, end: number}>} what is left of the regions, in order
+ */
+export function withoutSpans(regions, spans) {
+  let out = regions.map((r) => ({start: r.start, end: r.end}));
+  for (const s of spans) {
+    const next = [];
+    for (const r of out) {
+      if (s.end <= r.start || s.start >= r.end) {
+        next.push(r);
+        continue;
+      }
+      if (s.start > r.start) next.push({start: r.start, end: s.start});
+      if (s.end < r.end) next.push({start: s.end, end: r.end});
+    }
+    out = next;
+  }
+  return out;
+}
+
+// Uncovered rule: a speech region (a run of sound between two pauses) that the timed segments reach
+// into by at most UNCOVERED_MAX_TOUCH_SEC has no words from the timing model. Whole regions only:
+// whisper's times often run short, so the last second or two of a region it did transcribe look
+// uncovered too (18 of 49 clean lines of the e2e/faint corpus), and that speech is in the text.
+// Uncovered regions with only a pause of up to UNCOVERED_JOIN_SEC between them go out as one stretch,
+// so two short sentences cost one request; a stretch needs UNCOVERED_MIN_SEC of speech, the same
+// floor as UNHEARD_MIN_SEC.
+const UNCOVERED_MIN_SEC = 1.0;
+const UNCOVERED_MAX_TOUCH_SEC = 0.2;
+const UNCOVERED_JOIN_SEC = 1.0;
+
+/**
+ * Finds stretches of speech that the timing model put no words on. When the untimed text has
+ * nothing for them either, neither model wrote them down. Seen where a chunk opens with the end
+ * of a Japanese line and continues in English: both models wrote only the English.
+ * Only meaningful when the regions are the speaker and nothing else (clean audio, see isCleanAudio).
+ * @param {Array<{start: number, end: number}>} timedSegments segments of the timing model, relative to chunk start
+ * @param {Array<{start: number, end: number}>} speechRegions relative to chunk start, in order
+ * @return {Array<{start: number, end: number}>} relative to chunk start, in order
+ */
+export function findUncoveredSpeech(timedSegments, speechRegions) {
+  const timed = (timedSegments ?? []).filter((seg) => seg && Number.isFinite(seg.start) && Number.isFinite(seg.end));
+  const touched = (r) => timed.reduce((sum, t) => sum + Math.max(0, Math.min(r.end, t.end) - Math.max(r.start, t.start)), 0) > UNCOVERED_MAX_TOUCH_SEC;
+  const stretches = [];
+  let afterUncovered = false;
+  for (const r of speechRegions ?? []) {
+    if (touched(r)) {
+      afterUncovered = false;
+      continue;
+    }
+    const last = stretches[stretches.length - 1];
+    if (afterUncovered && r.start - last.end <= UNCOVERED_JOIN_SEC) {
+      last.end = r.end;
+      last.speech += r.end - r.start;
+    } else {
+      stretches.push({start: r.start, end: r.end, speech: r.end - r.start});
+    }
+    afterUncovered = true;
+  }
+  return stretches
+      .filter((r) => r.speech >= UNCOVERED_MIN_SEC)
+      .map((r) => ({start: Math.max(0, r.start - UNHEARD_EDGE_PAD_SEC), end: r.end + UNHEARD_EDGE_PAD_SEC}));
 }
 
 /**

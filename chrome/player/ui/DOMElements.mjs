@@ -39,6 +39,7 @@ export const DOMElements = {
   seekPreviewTip: document.querySelector('.mainplayer .seek_preview_tip'),
 
   progressLoadedContainer: document.querySelector('.mainplayer .progress_loaded_container'),
+  subtitleGraph: document.querySelector('.mainplayer .subtitle_graph'),
 
   subtitlesMenu: document.querySelector('.mainplayer .subtitles_menu'),
   subtitlesView: document.querySelector('.mainplayer .subtitles_view'),

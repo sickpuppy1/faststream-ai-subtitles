@@ -78,6 +78,7 @@ export class SubtitlesManager extends EventEmitter {
     this.tracks.push(track);
 
     this.updateTrackList();
+    this.emit('tracksChanged');
     this.client.interfaceController.showControlBar();
     this.client.interfaceController.queueControlsHide(1000);
 
@@ -126,6 +127,7 @@ export class SubtitlesManager extends EventEmitter {
     this.activeTracks.length = 0;
     this.updateTrackList();
     this.subtitleSyncer.stop();
+    this.emit('tracksChanged');
   }
 
   removeTrack(track) {
@@ -135,6 +137,7 @@ export class SubtitlesManager extends EventEmitter {
     if (ind !== -1) this.activeTracks.splice(ind, 1);
     this.updateTrackList();
     this.subtitleSyncer.toggleTrack(track, true);
+    this.emit('tracksChanged');
   }
 
   onSettingsChanged(settings) {
@@ -186,6 +189,7 @@ export class SubtitlesManager extends EventEmitter {
       this.updateTrackList();
     }
     track._lastRefreshedCount = count;
+    this.emit('tracksChanged');
   }
 
   onSubtitleTrackDownloaded(track) {
@@ -464,6 +468,7 @@ export class SubtitlesManager extends EventEmitter {
     shiftLTrack.addEventListener('click', (e) => {
       this.tracks[i].shift(-0.2);
       this.renderSubtitles();
+      this.emit('tracksChanged');
       this.client.interfaceController.setStatusMessage('subtitles', Localize.getMessage('player_subtitlesmenu_shifttool_message', ['-0.2']), 'info', 700);
       e.stopPropagation();
     }, true);
@@ -477,6 +482,7 @@ export class SubtitlesManager extends EventEmitter {
     shiftRTrack.addEventListener('click', (e) => {
       this.tracks[i].shift(0.2);
       this.renderSubtitles();
+      this.emit('tracksChanged');
       this.client.interfaceController.setStatusMessage('subtitles', Localize.getMessage('player_subtitlesmenu_shifttool_message', ['+0.2']), 'info', 700);
       e.stopPropagation();
     }, true);
